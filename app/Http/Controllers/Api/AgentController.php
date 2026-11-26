@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use App\Models\CyberSetting;
+use App\Services\ParametresResilience;
 
 class AgentController extends Controller
 {
@@ -158,8 +159,11 @@ class AgentController extends Controller
 
         if ($retourApresPanne) {
             $sessions->traiterRetourEnLigne($poste, $ancienSigne);
-            $poste->refresh();
+        } else {
+            // Poste « en ligne » mais session figée par une coupure du serveur : traiter son retour
+            $sessions->traiterRetourSiGele($poste);
         }
+        $poste->refresh();
 
         $etat    = $poste->etatAffiche();
         $session = $poste->sessionActive();
@@ -175,8 +179,8 @@ class AgentController extends Controller
             'session'              => $session ? $this->resumeSession($session) : null,
             'branding'             => CyberSetting::brandingAgent(),
             'message'              => $nouveau ? 'Poste enregistré.' : 'Poste reconnu.',
-            'delai_hors_ligne_s'   => Poste::DELAI_HORS_LIGNE,
-            'delai_grace_agent_s'  => Poste::DELAI_GRACE_AGENT,
+            'delai_hors_ligne_s'   => Poste::delaiHorsLigne(),
+            'delai_grace_agent_s'  => Poste::delaiGraceAgent(),
         ]);
     }
 
@@ -221,13 +225,12 @@ class AgentController extends Controller
         IdentiteMaterielle::enregistrer($poste, $emp, $nomWindows);
 
         if ($etaitEnLigne) {
+            $sessions->traiterRetourSiGele($poste);
             $sessions->expirerSiNecessaire($poste);
         } else {
             $sessions->traiterRetourEnLigne($poste, $ancienSigne);
         }
         $poste->refresh();
-
-        app(\App\Services\AccesInternetService::class)->reconcilierTous();
 
         $etat    = $poste->etatAffiche();
         $session = $poste->sessionActive();
@@ -239,8 +242,8 @@ class AgentController extends Controller
             'doit_etre_verrouille' => $this->doitEtreVerrouille($etat),
             'session'              => $session ? $this->resumeSession($session) : null,
             'branding'             => CyberSetting::brandingAgent(),
-            'delai_hors_ligne_s'   => Poste::DELAI_HORS_LIGNE,
-            'delai_grace_agent_s'  => Poste::DELAI_GRACE_AGENT,
+            'delai_hors_ligne_s'   => Poste::delaiHorsLigne(),
+            'delai_grace_agent_s'  => Poste::delaiGraceAgent(),
         ]);
     }
 
@@ -310,11 +313,23 @@ class AgentController extends Controller
 
         $ok = DB::transaction(function () use ($poste, $sessions) {
             $p = Poste::whereKey($poste->id)->lockForUpdate()->first();
-            if ($p === null || !$sessions->reprendre($p)) return false;
+            if ($p === null) return false;
+
+            // Session figée par une coupure : si le gérant a choisi de décider lui-même, le client attend.
+            $s = $p->sessionActive();
+            if ($s !== null && $s->estInterrompueParCoupure()
+                && ParametresResilience::politiqueReprise() === ParametresResilience::POLITIQUE_GERANT) {
+                return 'attente_gerant';
+            }
+
+            if (!$sessions->reprendre($p)) return false;
             $this->tracer($p, 'reprendre', 'Reprise depuis l\'écran de verrouillage client');
             return true;
         });
 
+        if ($ok === 'attente_gerant') {
+            return response()->json(['ok' => false, 'message' => 'Votre session est conservée. En attente du gérant.'], 409);
+        }
         if (!$ok) return response()->json(['ok' => false, 'message' => 'Aucune session à reprendre.'], 409);
 
         $corps = ['ok' => true, 'message' => 'Session reprise.'];
@@ -462,6 +477,15 @@ class AgentController extends Controller
             'ecoule_s'         => $ecoule,
             'restant_s'        => $restant,
             'tarif'            => $tarifInfo,
+            // Résilience aux coupures : écran « Session conservée [Reprendre] »
+            'interrompue'       => $session->estInterrompueParCoupure(),
+            'motif_pause'       => $session->motif_pause,
+            'politique_reprise' => ParametresResilience::politiqueReprise(),
+            'temps_conserve_s'  => $ecoule,
+            'montant_fige'      => $session->estInterrompueParCoupure() ? app(PosteSessionService::class)->montant($session) : null,
+            'peut_reprendre'    => $session->etat === 'en_pause'
+                && (!$session->estInterrompueParCoupure()
+                    || ParametresResilience::politiqueReprise() !== ParametresResilience::POLITIQUE_GERANT),
         ];
     }
 }

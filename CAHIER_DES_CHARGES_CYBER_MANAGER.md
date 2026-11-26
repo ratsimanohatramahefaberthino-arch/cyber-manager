@@ -1043,6 +1043,17 @@ Get-ChildItem -Path . -Recurse -File |
   Sort-Object |
   Out-File -FilePath structure.txt -Encoding utf8
 
+Commande pour cyber-manager-server : 
+Get-ChildItem -Path . -Recurse -File |
+  Where-Object {
+    $_.FullName -notmatch '\\(node_modules|vendor|\.git|bin|obj|storage\\logs|storage\\framework|bootstrap\\cache|public\\build|build\\bundle|build\\installateur|dist)\\' -and
+    $_.FullName -notmatch '\\runtime\\(php|caddy)\\' -and
+    $_.Extension -notin '.dll','.exe','.pdb','.zip','.sql','.sqlite','.log','.cache'
+  } |
+  ForEach-Object { $_.FullName.Replace((Get-Location).Path + '\', '') } |
+  Sort-Object |
+  Out-File -FilePath structure.txt -Encoding utf8
+
 
 ================================================================================
 PROCÉDURE DE COMPILATION ET PUBLICATION CYBER MANAGER (.NET / LARAVEL)

@@ -169,10 +169,13 @@ function assistantInstall(init) {
                 <div>
                     <h2 class="text-xl font-bold text-slate-900">3. En attente du poste…</h2>
                     <p class="text-sm text-slate-600">
-                        Saisissez le code sur le poste puis cliquez sur « Installer ». Cette page détecte le poste toute seule
-                        (<span x-text="t"></span> s).
+                        Sur le poste client, cliquez sur <strong>« Installer »</strong>. Dès le clic, le poste apparaît ici automatiquement (<span x-text="t"></span> s).
                     </p>
                 </div>
+            </div>
+
+            <div class="rounded-xl border border-violet-100 bg-violet-50/70 p-3 text-xs text-violet-900">
+                💡 <strong>Important :</strong> Le bouton « Tester la connexion » sur le poste vérifie seulement que le serveur répond. C'est en cliquant sur le bouton <strong>« Installer »</strong> que le poste s'enregistre officiellement sur le serveur.
             </div>
 
             <p x-show="reseauKo" x-cloak class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-800">
@@ -180,9 +183,7 @@ function assistantInstall(init) {
             </p>
 
             <div x-show="t >= 90" x-cloak class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                <strong>Rien ne apparaît ?</strong> Vérifiez que le poste est sur le même réseau que ce serveur et que le code est correct.
-                Si ce poste était déjà installé, il est déjà dans la liste : passez à l'étape suivante ou
-                <a href="{{ route('postes.index') }}" class="font-semibold underline">ouvrez les postes</a>.
+                <strong>Rien ne apparaît ?</strong> Vérifiez que vous avez bien cliqué sur « Installer » sur le poste. S'il était déjà installé, ouvrez les postes.
             </div>
 
             <div class="flex flex-wrap justify-between gap-2">

@@ -714,20 +714,20 @@ CyberManager.Server.sln
 
 ## Annexe D : Suivi d'avancement (à tenir à jour)
 
-| Étape | Sous-lot | Statut | Date | Commentaire |
-|---|---|---|---|---|
-| 1 | 1.0 Audit SQLite | À faire | | |
-| 1 | 1.1 Optimisation SQLite + sauvegarde + import | À faire | | |
-| 1 | 1.2 Migrations / modèles | À faire | | |
-| 1 | 1.3 Réglages + `ResilienceService` | À faire | | |
-| 1 | 1.4 Logique métier + commandes + `AgentController` | À faire | | |
-| 1 | 1.5 Interface web | À faire | | |
-| 1 | 1.6 Tests T1 à T10 | À faire | | |
-| 1 | 1.7 Patch Écran client | À faire | | |
-| 2 | Bundle + `serveur:preparer` + tests de charge | À faire | | |
-| 3 | Service hôte | À faire | | |
-| 3 | Télécommande | À faire | | |
-| 4 | Installateur Inno Setup + auto-test + désinstalleur | À faire | | |
+| Étape | Sous-lot                          | Statut | Date | Commentaire |
+|---    |---        |---|---|---|
+| 1     | 1.0 Audit SQLite | À faire | | |
+| 1     | 1.1 Optimisation SQLite + sauvegarde + import | À faire | | |
+| 1     | 1.2 Migrations / modèles | À faire | | |
+| 1     | 1.3 Réglages + `ResilienceService` | À faire | | |
+| 1     | 1.4 Logique métier + commandes + `AgentController` | À faire | | |
+| 1     | 1.5 Interface web | À faire | | |
+| 1     | 1.6 Tests T1 à T10 | À faire | | |
+| 1     | 1.7 Patch Écran client | À faire | | |
+| 2     | Bundle + `serveur:preparer` + tests de charge | À faire | | |
+| 3     | Service hôte | À faire | | |
+| 3     | Télécommande | À faire | | |
+| 4     | Installateur Inno Setup + auto-test + désinstalleur | À faire | | |
 
 ---
 

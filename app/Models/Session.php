@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -14,6 +15,19 @@ class Session extends Model
     public const WIFI_DECONNECTE = 'deconnecte';
     public const WIFI_TERMINE    = 'termine';
     public const WIFI_EN_PAUSE   = 'en_pause';
+
+    /** Motifs de pause (colonne motif_pause) */
+    public const PAUSE_MANUEL          = 'manuel';
+    public const PAUSE_COUPURE_POSTE   = 'coupure_poste';
+    public const PAUSE_COUPURE_SERVEUR = 'coupure_serveur';
+    public const PAUSE_HORLOGE         = 'horloge';
+
+    /** Pauses causées par une coupure (le client n'y est pour rien : temps non facturé) */
+    public const PAUSES_COUPURE = [
+        self::PAUSE_COUPURE_POSTE,
+        self::PAUSE_COUPURE_SERVEUR,
+        self::PAUSE_HORLOGE,
+    ];
 
     protected $fillable = [
         'poste_id', 'type_session',
@@ -33,6 +47,8 @@ class Session extends Model
         'alarme_message', 'alarme_historique', 'alarme_secondes_restantes',
         'alarme_total_secondes',
         'remarque',
+        // Résilience aux coupures
+        'motif_pause', 'incident_id', 'poste_revenu_at', 'duree_coupure_secondes',
     ];
 
     protected $casts = [
@@ -56,6 +72,8 @@ class Session extends Model
         'alarme_historique' => 'array',
         'alarme_secondes_restantes' => 'integer',
         'alarme_total_secondes' => 'integer',
+        'poste_revenu_at' => 'datetime',
+        'duree_coupure_secondes' => 'integer',
     ];
 
     public function poste(): BelongsTo { return $this->belongsTo(Poste::class); }
@@ -64,6 +82,7 @@ class Session extends Model
     public function tarif(): BelongsTo { return $this->belongsTo(Tarif::class); }
     public function voucher(): BelongsTo { return $this->belongsTo(Voucher::class); }
     public function appareilWifi(): BelongsTo { return $this->belongsTo(AppareilWifi::class, 'appareil_wifi_id'); }
+    public function incident(): BelongsTo { return $this->belongsTo(Incident::class, 'incident_id'); }
 
     public function estConnecte(): bool   { return $this->etat_wifi === self::WIFI_CONNECTE; }
     public function estDeconnecte(): bool { return $this->etat_wifi === self::WIFI_DECONNECTE; }
@@ -73,6 +92,29 @@ class Session extends Model
     public function compteurActif(): bool
     {
         return $this->etat_wifi === self::WIFI_CONNECTE;
+    }
+
+    /** Session de poste gelée à cause d'une coupure (et non mise en pause volontairement). */
+    public function estInterrompueParCoupure(): bool
+    {
+        return $this->etat === 'en_pause'
+            && in_array($this->motif_pause, self::PAUSES_COUPURE, true);
+    }
+
+    /** Sessions de poste gelées à cause d'une coupure. */
+    public function scopeInterrompues(Builder $query): Builder
+    {
+        return $query->where('etat', 'en_pause')
+            ->whereIn('motif_pause', self::PAUSES_COUPURE);
+    }
+
+    /**
+     * Temps non facturé dû aux coupures (secondes) : panne détectée par déduction
+     * + temps gelé rétroactivement. Sert à l'affichage « Temps non facturé : coupure X min ».
+     */
+    public function tempsNonFactureSecondes(): int
+    {
+        return (int) $this->duree_hors_ligne_secondes + (int) $this->duree_coupure_secondes;
     }
 
     /**

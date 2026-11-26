@@ -15,6 +15,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
+use App\Support\SessionTransparence;
 
 class PosteController extends Controller
 {
@@ -214,6 +215,10 @@ class PosteController extends Controller
 
     public function envoyerMessage(Request $request, Poste $poste)
     {
+        if (!$poste->estEnLigne()) {
+            return $this->echec($request, "Impossible d'envoyer un message : le poste est hors-ligne.");
+        }
+
         $data = $request->validate(['message' => ['required', 'string', 'max:500']]);
         $m = PosteMessage::create(['poste_id' => $poste->id, 'sens' => PosteMessage::SENS_ADMIN, 'contenu' => $data['message']]);
         PosteCommande::create(['poste_id' => $poste->id, 'type' => 'message', 'payload' => ['message' => $data['message']]]);
@@ -286,7 +291,7 @@ class PosteController extends Controller
         if (!$s && $etat === Poste::ETAT_DESACTIVE) $s = $p->sessions()->latest()->first();
 
         $session = null;
-        $estChatActif = $etat === Poste::ETAT_OCCUPE || ($etat === Poste::ETAT_DESACTIVE && $s !== null);
+        $estChatActif = ($etat === Poste::ETAT_OCCUPE || ($etat === Poste::ETAT_DESACTIVE && $s !== null));
 
         if ($s) {
             $mode    = $s->mode_facturation ?: 'forfait';
@@ -311,6 +316,7 @@ class PosteController extends Controller
                 'duree_min'  => $prevue ?: null,
                 'forfait_total' => $forfaitTotal,
                 'montant'    => $mode === 'libre' ? 0 : ($s->etat === 'terminee' ? (int) $s->montant_total : $this->sessions->montant($s, $ecoule)),
+                'pause'      => SessionTransparence::pour($s),
             ];
         }
 
@@ -335,7 +341,8 @@ class PosteController extends Controller
             Poste::ETAT_OCCUPE     => ['fermer', 'suspendre', 'verrouiller', 'recharger', 'arreter'],
             Poste::ETAT_SUSPENDU   => ['reprendre', 'fermer', 'desactiver', 'arreter'],
             Poste::ETAT_VERROUILLE => $aSession ? ['debloquer', 'fermer', 'recharger', 'desactiver', 'arreter'] : ['debloquer', 'desactiver', 'arreter'],
-            Poste::ETAT_HORS_LIGNE => ['desactiver'],
+            // Si hors-ligne mais avec une session en cours/gelée, on permet de la fermer manuellement
+            Poste::ETAT_HORS_LIGNE => $aSession ? ['fermer'] : [],
             Poste::ETAT_DESACTIVE  => ['activer'],
             default                => [],
         };

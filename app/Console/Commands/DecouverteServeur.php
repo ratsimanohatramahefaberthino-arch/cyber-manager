@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Services\Moteur\EtatMoteur;
 use App\Services\ReseauService;
 use Illuminate\Console\Command;
 
@@ -11,6 +12,8 @@ use Illuminate\Console\Command;
  *
  * Sans --http-port (cas normal), le port est DÉTECTÉ : on cherche, sur ce PC, le serveur Cyber Manager qui répond
  * (signature /api/agent/decouverte), et on recommence toutes les 30 s. Si le port change, les postes suivent.
+ * Les candidats sont essayés dans cet ordre : port de ports.json (écrit par serveur:preparer), port d'APP_URL, ports usuels.
+ * Un port n'est annoncé que si le serveur y répond réellement.
  * Pas d'accès à la base ici : seul le serveur web en a besoin. Tant qu'aucun port n'est détecté, on ne répond pas.
  */
 class DecouverteServeur extends Command
@@ -98,6 +101,17 @@ class DecouverteServeur extends Command
     private function detecterPort(): ?int
     {
         $ports = [];
+
+        // Source de vérité du moteur autonome : le port choisi par serveur:preparer (relu à chaque détection)
+        try {
+            $etat = (new EtatMoteur())->lire();
+            if ($etat !== null) {
+                $ports[] = (int) $etat['http_port'];
+            }
+        } catch (\Throwable) {
+            // état illisible : on continue avec les autres candidats
+        }
+
         $portApp = parse_url((string) config('app.url'), PHP_URL_PORT);
         if ($portApp) {
             $ports[] = (int) $portApp;

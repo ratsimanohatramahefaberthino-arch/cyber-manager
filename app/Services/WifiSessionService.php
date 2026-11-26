@@ -40,6 +40,10 @@ class WifiSessionService
 
     public function synchroniserSiNecessaire(int $ageMaxSecondes = 2): ?array
     {
+        if (!$this->mikroTik->estConfigure()) {
+            return null;
+        }
+
         $etat = Cache::get(self::CLE_ETAT_ROUTEUR);
         if (is_array($etat) && empty($etat['ok'])) {
             $ageMaxSecondes = max($ageMaxSecondes, 10);
@@ -55,6 +59,10 @@ class WifiSessionService
 
     public function synchroniser(): array
     {
+        if (!$this->mikroTik->estConfigure()) {
+            return ['ouvertes' => 0, 'maj' => 0, 'fermees' => 0, 'erreur' => null, 'ignoree' => true];
+        }
+
         $verrou = Cache::lock(self::CLE_VERROU, 30);
 
         if (!$verrou->get()) {
@@ -70,6 +78,14 @@ class WifiSessionService
 
     public function etatSynchro(): array
     {
+        if (!$this->mikroTik->estConfigure()) {
+            return [
+                'ok'     => true,
+                'at'     => null,
+                'erreur' => null,
+            ];
+        }
+
         $e = Cache::get(self::CLE_ETAT_ROUTEUR);
 
         return [
@@ -98,22 +114,23 @@ class WifiSessionService
         $this->regTable = null;
         $this->wireless = null;
 
-        Cache::put(self::CLE_DERNIERE_SYNC, now()->getTimestamp(), 3600);
+        Cache::put(self::CLE_DERNIERE_SYNC, now()->getTimestamp(), 300);
 
         try {
             $actives = $this->mikroTik->listHotspotActive();
         } catch (\Throwable $e) {
             Log::warning('Sync Wi-Fi : MikroTik injoignable', ['error' => $e->getMessage()]);
+            // Raccourci à 10 s au lieu de 3600 s (1 heure) : élimine les faux blocages d'écran
             Cache::put(self::CLE_ETAT_ROUTEUR, [
                 'ok' => false, 'at' => now()->getTimestamp(), 'erreur' => $e->getMessage(),
-            ], 3600);
+            ], 10);
 
             return ['ouvertes' => 0, 'maj' => 0, 'fermees' => 0, 'erreur' => $e->getMessage()];
         }
 
         Cache::put(self::CLE_ETAT_ROUTEUR, [
             'ok' => true, 'at' => now()->getTimestamp(), 'erreur' => null,
-        ], 3600);
+        ], 300);
 
         $this->chargerPresenceSansFil();
 
@@ -519,7 +536,12 @@ class WifiSessionService
                 continue;
             }
 
-            $moment = Carbon::createFromTimestamp((int) $abs['depuis']);
+            $moment = Carbon::createFromTimestamp((int) $abs['depuis'], config('app.timezone'));
+
+            $vueEn = $s->derniere_sync_at;
+            if ($vueEn !== null && $vueEn->lt($moment)) {
+                $moment = $vueEn->copy();
+            }
 
             $s->etat_wifi        = Session::WIFI_DECONNECTE;
             $s->deconnecte_at    = $moment;

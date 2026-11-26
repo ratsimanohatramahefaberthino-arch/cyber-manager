@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Contrôle d'accès Internet d'un poste, SANS identifiant.
+ * Contrôle d'accès Internet d'un poste, SANS identifiant. UNIQUE autorité réseau.
  * Principe : le serveur autorise / retire l'adresse MAC du poste sur le routeur.
  * Pilote disponible : MikroTik (HotSpot, ip-binding). Sans routeur configuré : « non contrôlé » (rien ne casse).
  */
@@ -45,18 +45,22 @@ final class AccesInternetService
     }
 
     /**
-     * Remet les routeurs d'aplomb (au plus une fois / 10 s). Appelé par les heartbeats et la page Postes.
-     * Un poste qui disparaît (câble, panne, agent tué) perd Internet environ 30 s plus tard.
+     * Remet les routeurs d'aplomb : appelée par le planificateur (postes:maintenance --reseau, toutes les 30 s).
+     * Une session figée (en_pause) ou un poste qui disparaît perd Internet.
+     *
+     * @return array{connectes:int, coupes:int, erreurs:int}
      */
-    public function reconcilierTous(): void
+    public function reconcilier(): array
     {
-        if (Cache::has('acces.pause') || !Cache::add('acces.reconcilier', 1, 10)) {
-            return;
+        $bilan = ['connectes' => 0, 'coupes' => 0, 'erreurs' => 0];
+
+        if (Cache::has('acces.pause')) {
+            return $bilan;
         }
 
         try {
             if (!$this->disponible()) {
-                return;
+                return $bilan;
             }
 
             $postes = Poste::whereNotNull('adresse_mac')->where('adresse_mac', '!=', '')->get();
@@ -65,14 +69,34 @@ final class AccesInternetService
                 if ($p->internet_etat === ($voulu ? self::AUTORISE : self::COUPE)) {
                     continue;
                 }
-                if ($this->appliquer($p, $voulu) === false) {
-                    Cache::put('acces.pause', 1, 30);   // routeur en panne : on ne bloque pas les requêtes
+
+                $res = $this->appliquer($p, $voulu);
+                if ($res === true) {
+                    $voulu ? $bilan['connectes']++ : $bilan['coupes']++;
+                } elseif ($res === false) {
+                    $bilan['erreurs']++;
+                    Cache::put('acces.pause', 1, 30);   // routeur en panne : on ne s'acharne pas
                     break;
                 }
             }
         } catch (\Throwable $e) {
             Log::warning('Accès Internet : réconciliation échouée (' . $e->getMessage() . ').');
         }
+
+        return $bilan;
+    }
+
+    /**
+     * Version limitée (au plus une fois / 10 s) pour les pages web (liste des postes).
+     * Ne doit PLUS être appelée par les heartbeats des agents.
+     */
+    public function reconcilierTous(): void
+    {
+        if (!Cache::add('acces.reconcilier', 1, 10)) {
+            return;
+        }
+
+        $this->reconcilier();
     }
 
     private function appliquer(Poste $poste, bool $autoriser): ?bool

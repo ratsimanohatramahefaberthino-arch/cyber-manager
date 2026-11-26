@@ -32,9 +32,40 @@ class InstallationController extends Controller
         return str_replace('/', DIRECTORY_SEPARATOR, $chemin);
     }
 
-    private function versionInstall(): ?AgentVersion
+private function versionInstall(): ?AgentVersion
     {
-        return AgentVersion::generale() ?? AgentVersion::pilote() ?? AgentVersion::orderByDesc('id')->first();
+        $v = AgentVersion::generale() ?? AgentVersion::pilote() ?? AgentVersion::orderByDesc('id')->first();
+        if ($v) {
+            return $v;
+        }
+
+        // Auto-découverte : si un paquet ecran-*.zip existe dans agent-packages, l'enregistrer automatiquement
+        $dossierPackages = Storage::disk('local')->path('agent-packages');
+        if (is_dir($dossierPackages)) {
+            $fichiers = glob($dossierPackages . DIRECTORY_SEPARATOR . 'ecran-*.zip');
+            if (!empty($fichiers)) {
+                rsort($fichiers);
+                $dernier = $fichiers[0];
+                $nom = basename($dernier);
+                if (preg_match('/^ecran-(.+)\.zip$/', $nom, $matches)) {
+                    $numeroVersion = $matches[1];
+                    try {
+                        return AgentVersion::create([
+                            'version'       => $numeroVersion,
+                            'fichier'       => $nom,
+                            'sha256'        => hash_file('sha256', $dernier),
+                            'taille_octets' => filesize($dernier),
+                            'statut'        => 'generale',
+                            'description'   => 'Version initiale intégrée au serveur',
+                        ]);
+                    } catch (\Throwable $e) {
+                        report($e);
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 
     /** « 84,2 Mo » / « 320 Ko », ou null si le fichier n'existe pas. */

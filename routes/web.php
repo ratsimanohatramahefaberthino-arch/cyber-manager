@@ -23,6 +23,8 @@ use App\Http\Controllers\PersonnelController;
 use App\Http\Controllers\InstallationController;
 use App\Http\Controllers\VersionsController;
 use App\Http\Controllers\ParcController;
+use App\Http\Controllers\IncidentController;
+use App\Http\Controllers\ResilienceParametresController;
 
 /*
 |--------------------------------------------------------------------------
@@ -31,7 +33,10 @@ use App\Http\Controllers\ParcController;
 */
 
 Route::get('/', function () {
-    return view('welcome');
+    if (auth()->check()) {
+        return redirect()->route('dashboard');
+    }
+    return redirect()->route('login');
 });
 
 /*
@@ -86,6 +91,11 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
     Route::post('/postes/{poste}/arreter',     [PosteController::class, 'arreter'])->name('postes.arreter');
     Route::post('/postes/{poste}/recharger',   [PosteController::class, 'recharger'])->name('postes.recharger');
 
+    // Incidents (lecture pour tous les connectés)
+    Route::get('/incidents',          [IncidentController::class, 'index'])->name('incidents.index');
+    Route::get('/incidents/bandeau',  [IncidentController::class, 'bandeau'])->name('incidents.bandeau');
+    Route::get('/incidents/{incident}', [IncidentController::class, 'show'])->whereNumber('incident')->name('incidents.show');
+
     // ADMIN : enregistrement, paramètres, personnel, versions, installation
     Route::middleware($admin)->group(function () {
         // Enregistrement
@@ -128,7 +138,6 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
         Route::post('/parametres/versions/{version}/general',  [VersionsController::class, 'general'])->name('parametres.versions.general');
         Route::post('/parametres/versions/{version}/depublier',[VersionsController::class, 'depublier'])->name('parametres.versions.depublier');
         Route::delete('/parametres/versions/{version}',        [VersionsController::class, 'supprimer'])->name('parametres.versions.supprimer');
-        // Routes ajoutées Étape 10
         Route::get('/parametres/versions/{version}/telecharger', [VersionsController::class, 'telecharger'])->name('parametres.versions.telecharger');
         Route::post('/parametres/versions/forcer-maj',           [VersionsController::class, 'forcerMiseAJour'])->name('parametres.versions.forcer');
 
@@ -139,6 +148,19 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
         Route::get('/parametres/parc/{poste}/logs',             [ParcController::class, 'logs'])->name('parametres.parc.logs');
         Route::post('/parametres/parc/{poste}/redemarrer',      [ParcController::class, 'redemarrer'])->name('parametres.parc.redemarrer');
         Route::post('/parametres/parc/restrictions',            [ParcController::class, 'restrictions'])->name('parametres.parc.restrictions');
+
+        // Décisions sur les incidents
+        Route::post('/incidents/horloge/confirmer',              [IncidentController::class, 'confirmerHorloge'])->name('incidents.horloge.confirmer');
+        Route::post('/incidents/{incident}/reprendre-tout',      [IncidentController::class, 'reprendreTout'])->name('incidents.reprendre-tout');
+        Route::post('/incidents/{incident}/cloturer-tout',       [IncidentController::class, 'cloturerTout'])->name('incidents.cloturer-tout');
+        Route::post('/incidents/{incident}/acquitter',           [IncidentController::class, 'acquitter'])->name('incidents.acquitter');
+        Route::post('/incidents/{incident}/sessions/{session}/reprendre', [IncidentController::class, 'reprendreSession'])->name('incidents.session.reprendre');
+        Route::post('/incidents/{incident}/sessions/{session}/cloturer',  [IncidentController::class, 'cloturerSession'])->name('incidents.session.cloturer');
+
+        // Réglages de résilience
+        Route::get('/parametres/resilience',                [ResilienceParametresController::class, 'index'])->name('parametres.resilience.index');
+        Route::post('/parametres/resilience',               [ResilienceParametresController::class, 'update'])->name('parametres.resilience.update');
+        Route::post('/parametres/resilience/reinitialiser', [ResilienceParametresController::class, 'reinitialiser'])->name('parametres.resilience.reinitialiser');
     });
 
     // Historique et statistiques
@@ -152,6 +174,9 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
     Route::patch('/profile/password', [ProfileController::class, 'updatePassword'])->name('profile.password');
     Route::delete('/profile/avatar',  [ProfileController::class, 'supprimerAvatar'])->name('profile.avatar.supprimer');
 
+    // Alias pour la compatibilité
+    Route::get('/mon-profil', [ProfileController::class, 'edit'])->name('parametres.profil');
+
     // Route pour "Changer de compte"
     Route::post('/changer-compte', function () {
         auth()->logout();
@@ -159,11 +184,6 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
         request()->session()->regenerateToken();
         return redirect()->route('login')->with('info', 'Vous avez été déconnecté pour changer de compte.');
     })->name('changer-compte');
-
-    // Mon profil
-    Route::get('/mon-profil', function () {
-        return view('profile.edit', ['user' => auth()->user()]);
-    })->name('parametres.profil');
 
     // MikroTik — statut
     Route::get('/mikrotik/statut', [MikroTikStatusController::class, 'show'])->name('mikrotik.statut');
@@ -218,6 +238,7 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
         Route::post('/admin/portail', [PortailController::class, 'adminSave'])->name('portail.admin.save');
         Route::post('/admin/portail/reset', [PortailController::class, 'adminResetDefaults'])->name('portail.admin.reset');
         Route::post('/admin/portail/configurer', [PortailController::class, 'configurerRouteur'])->name('portail.admin.configurer');
+        Route::get('/admin/portail/detecter-routeur', [PortailController::class, 'detecterRouteur'])->name('portail.admin.detecter');
     });
 
 });

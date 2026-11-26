@@ -2,35 +2,18 @@
 
 namespace App\Services;
 
-use App\Models\Session;
-
+/**
+ * OBSOLÈTE : l'expiration des forfaits est assurée par PosteSessionService::expirerSiNecessaire()
+ * (appelé par postes:maintenance et par le heartbeat), qui tient compte des temps de coupure.
+ *
+ * L'ancien code parcourait TOUTES les sessions « en cours » (Ethernet et Wi-Fi) et les clôturait à
+ * date_heure_fin_prevue sans déduire les coupures, avec un état « expiree » inconnu du moteur actuel.
+ * Il est neutralisé : la commande sessions:expire reste appelable mais ne touche plus aucune session.
+ */
 class SessionExpirationService
 {
-    public function __construct(
-        private SessionService $sessionService
-    ) {
-    }
-
     public function verifierSessions(): int
     {
-        $sessions = Session::where('etat', 'en_cours')->get();
-
-        $expirees = 0;
-
-        foreach ($sessions as $session) {
-            $etatAvant = $session->etat;
-
-            $sessionMiseAJour = $this->sessionService
-                ->mettreAJourConsommation($session);
-
-            if (
-                $etatAvant === 'en_cours'
-                && $sessionMiseAJour->etat === 'expiree'
-            ) {
-                $expirees++;
-            }
-        }
-
-        return $expirees;
+        return 0;
     }
 }

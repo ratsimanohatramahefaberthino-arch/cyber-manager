@@ -1,38 +1,43 @@
 {{--
-    Coque des pages Paramètres. Appliquée automatiquement par layouts/cyber-manager.blade.php.
+    Coque des pages Paramètres d'administration.
     - ≥ 1024 px : menu vertical fixe à gauche.
-    - < 1024 px : un bouton qui déroule la liste (aucun défilement horizontal).
+    - < 1024 px : menu déroulant accessible.
 --}}
 @php
+    $estAdmin = Auth::user()?->estAdmin() ?? false;
+
     $actif = match (true) {
-        request()->routeIs('parametres.profil')         => 'mon-profil',
         request()->routeIs('parametres.installation.*') => 'installation',
         request()->routeIs('parametres.versions.*')     => 'versions',
         request()->routeIs('parametres.parc.*')         => 'parc',
+        request()->routeIs('parametres.resilience.*')   => 'resilience',
+        request()->routeIs('incidents.*')               => 'incidents',
         request()->routeIs('parametres.personnel.*')    => 'personnel',
         request()->routeIs('enregistrement.*')          => 'enregistrement',
         request()->routeIs('portail.*')                 => 'portail',
         default                                         => 'identite',
     };
 
-    // [clé, libellé, icône, infobulle, route]
-    $entrees = [
-        ['identite',       'Identité',             'tag',          'Nom, logo et couleur du cyber',         'parametres.index'],
-        ['installation',   'Installation',         'upload-cloud', 'Ajouter un nouveau poste',              'parametres.installation.index'],
-        ['versions',       'Versions',             'archive',      'Mises à jour des postes',               'parametres.versions.index'],
-        ['parc',           'Parc et restrictions', 'desktop',      'État des postes et blocages Windows',   'parametres.parc.index'],
-        ['personnel',      'Personnel',            'lock',         'Comptes du personnel et leurs droits',  'parametres.personnel.index'],
-        ['enregistrement', 'Enregistrement',       'check',        'Code d\'installation, noms des postes', 'enregistrement.index'],
-        ['portail',        'Portail Captif',       'link',         'Page de connexion Wi-Fi',               'portail.admin'],
-        ['mon-profil',     'Mon profil',           'pencil',       'Vos informations personnelles',         'parametres.profil'],
+    // Les entrées de configuration du cybercafé
+    $toutesEntrees = [
+        ['identite',       'Identité',             'tag',          'Nom, logo et couleur du cyber',              'parametres.index',          true],
+        ['installation',   'Installation',         'upload-cloud', 'Ajouter un nouveau poste',                   'parametres.installation.index', true],
+        ['versions',       'Versions',             'archive',      'Mises à jour des postes',                    'parametres.versions.index',     true],
+        ['parc',           'Parc et restrictions', 'desktop',      'État des postes et blocages Windows',        'parametres.parc.index',         true],
+        ['resilience',     'Résilience',           'shield',       'Décisions automatiques et gel des sessions', 'parametres.resilience.index',   true],
+        ['incidents',      'Incidents',            'alert',        'Historique des coupures et sessions gelées', 'incidents.index',               false],
+        ['personnel',      'Personnel',            'lock',         'Comptes du personnel et leurs droits',       'parametres.personnel.index',    true],
+        ['enregistrement', 'Enregistrement',       'check',        'Code d\'installation, noms des postes',      'enregistrement.index',          true],
+        ['portail',        'Portail Captif',       'link',         'Page de connexion Wi-Fi',                    'portail.admin',                 true],
     ];
 
-    $courant = collect($entrees)->firstWhere(0, $actif);
+    $entrees = array_values(array_filter($toutesEntrees, fn ($e) => $estAdmin || !$e[5]));
+    $courant = collect($entrees)->firstWhere(0, $actif) ?? $entrees[0];
 @endphp
 
 <div class="mx-auto max-w-[1700px] lg:grid lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start lg:gap-6">
 
-    {{-- ═══ Mobile et tablette : menu déroulant ═══ --}}
+    {{-- Mobile et tablette : menu déroulant --}}
     <div x-data="{ ouvert: false }" @keydown.escape.window="ouvert = false" @click.outside="ouvert = false"
          class="relative mb-5 lg:hidden">
         <button type="button" @click="ouvert = !ouvert" :aria-expanded="ouvert" aria-haspopup="true"
@@ -53,7 +58,7 @@
         </div>
     </div>
 
-    {{-- ═══ Desktop : menu fixe à gauche ═══ --}}
+    {{-- Desktop : menu fixe à gauche --}}
     <aside class="hidden rounded-2xl border border-slate-200 bg-slate-50 p-2 shadow-sm lg:sticky lg:top-4 lg:block">
         <div class="flex items-center gap-2.5 px-3 pb-3 pt-2">
             <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-violet-700">

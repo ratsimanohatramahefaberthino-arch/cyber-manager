@@ -56,6 +56,14 @@ class Voucher extends Model
         'mikrotik_sync_error' => 'string',
     ];
 
+    protected static function booted(): void
+    {
+        // SQLite ne crée pas la clé étrangère ajoutée après coup : on remet voucher_id à null à la main.
+        static::deleting(function (Voucher $voucher) {
+            Session::where('voucher_id', $voucher->id)->update(['voucher_id' => null]);
+        });
+    }
+
     // -----------------------------------------------------------------
     // Relations
     // -----------------------------------------------------------------

@@ -2,25 +2,24 @@
 
 namespace App\Services;
 
+use App\Models\Incident;
 use App\Models\Poste;
 use App\Models\Session;
 use Carbon\CarbonInterface;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
  * Logique partagée entre l'interface admin, l'API agent et la maintenance planifiée :
- * création / suspension / reprise / clôture de session et connexion du poste au réseau (MikroTik).
+ * création / suspension / reprise / clôture de session et accès Internet du poste.
  *
- * POLITIQUE « poste injoignable pendant une session » :
- *  - le temps d'injoignabilité n'est jamais facturé (facturation jusqu'au dernier heartbeat) ;
- *  - la session reste ouverte pendant la tolérance (config postes.hors_ligne_tolerance_minutes) ;
- *    si le poste revient, la panne est déduite (duree_hors_ligne_secondes) et la session reprend ;
- *  - au-delà de la tolérance, clôture automatique (motif « hors_ligne ») + coupure MikroTik.
+ * POLITIQUE « coupure » (voir ResilienceService et ParametresResilience) :
+ *  - le temps où le poste (ou le serveur) était injoignable n'est JAMAIS facturé :
+ *    la session est figée rétroactivement au dernier signe de vie (suspendre() avec un instant passé) ;
+ *  - au retour du poste : reprise par le client (défaut), automatique, ou décision du gérant ;
+ *  - si personne ne reprend dans les délais réglés : clôture facturée jusqu'à l'instant du gel.
  *
- * MODE DÉGRADÉ : aucune méthode réseau ne lève d'exception ; une panne MikroTik est loggée
- * (jamais de mot de passe ni de token dans les logs) et la session s'ouvre / se ferme quand même.
+ * MODE DÉGRADÉ : aucune méthode réseau ne lève d'exception ; la session s'ouvre / se ferme quand même.
  */
 class PosteSessionService
 {
@@ -86,17 +85,31 @@ class PosteSessionService
      * Base de données uniquement (à appeler dans une transaction) ; la coupure réseau
      * se fait ensuite via deconnecterReseau().
      *
+     * @param CarbonInterface|null $a   Instant de gel (passé autorisé : gel rétroactif). Défaut : maintenant.
+     *                                  Borné : jamais avant le début/la dernière reprise, jamais dans le futur.
+     * @param string               $motif Session::PAUSE_* (manuel, coupure_poste, coupure_serveur, horloge)
+     *
      * @return bool false si le poste n'a aucune session active
      */
-    public function suspendre(Poste $poste): bool
-    {
+    public function suspendre(
+        Poste $poste,
+        ?CarbonInterface $a = null,
+        string $motif = Session::PAUSE_MANUEL,
+        ?int $incidentId = null
+    ): bool {
         $session = $poste->sessionActive();
         if ($session === null) {
             return false;
         }
 
         if ($session->etat === 'en_cours') {
-            $session->update(['etat' => 'en_pause', 'date_heure_suspension' => now()]);
+            $session->update([
+                'etat'                  => 'en_pause',
+                'date_heure_suspension' => $this->bornerGel($session, $a),
+                'motif_pause'           => $motif,
+                'incident_id'           => $incidentId ?? $session->incident_id,
+                'poste_revenu_at'       => null,
+            ]);
         }
         $poste->update(['etat' => Poste::ETAT_SUSPENDU]);
 
@@ -104,8 +117,9 @@ class PosteSessionService
     }
 
     /**
-     * Reprend la session active (si elle était en pause) et passe le poste « utilisé ».
-     * Base de données uniquement ; la reconnexion réseau se fait ensuite via connecterReseau().
+     * Reprend la session active (si elle était en pause) et passe le poste « occupé ».
+     * Le temps de pause n'est pas facturé ; pour un forfait, la fin prévue est repoussée d'autant.
+     * Base de données uniquement ; la reconnexion réseau se fait ensuite.
      *
      * @return bool false si le poste n'a aucune session active
      */
@@ -117,16 +131,31 @@ class PosteSessionService
         }
 
         if ($session->etat === 'en_pause') {
+            $maintenant = now();
             $pause = $session->date_heure_suspension
-                ? max(0, now()->getTimestamp() - $session->date_heure_suspension->getTimestamp())
+                ? max(0, $maintenant->getTimestamp() - $session->date_heure_suspension->getTimestamp())
                 : 0;
+            $coupure    = $session->estInterrompueParCoupure();
+            $incidentId = $session->incident_id;
 
-            $session->update([
+            $maj = [
                 'etat'                  => 'en_cours',
-                'date_heure_reprise'    => now(),
+                'date_heure_reprise'    => $maintenant,
                 'duree_suspension'      => (int) $session->duree_suspension + $pause,
                 'date_heure_suspension' => null,
-            ]);
+                'motif_pause'           => null,
+                'poste_revenu_at'       => null,
+            ];
+            if ($coupure) {
+                // Sous-ensemble de duree_suspension, uniquement pour l'affichage « temps non facturé »
+                $maj['duree_coupure_secondes'] = (int) $session->duree_coupure_secondes + $pause;
+            }
+            if ($session->date_heure_fin_prevue !== null && $pause > 0) {
+                $maj['date_heure_fin_prevue'] = $session->date_heure_fin_prevue->copy()->addSeconds($pause);
+            }
+
+            $session->update($maj);
+            $this->actualiserIncidentPoste($incidentId);
         }
 
         $poste->update(['etat' => Poste::ETAT_OCCUPE]);
@@ -135,12 +164,13 @@ class PosteSessionService
     }
 
     /**
-     * Clôture la session active : calcule et fige le montant, poste « disponible ».
+     * Clôture la session active : calcule et fige le montant, poste « désactivé ».
      * Base de données uniquement (à appeler dans une transaction) ; la coupure réseau
      * se fait ensuite via deconnecterReseau().
      *
      * @param CarbonInterface|null $arretA Instant (passé) où la consommation s'est réellement arrêtée
-     *                                     (expiration d'un forfait, poste injoignable). Ignoré si la session est en pause.
+     *                                     (expiration d'un forfait). Ignoré si la session est en pause
+     *                                     (son chrono est déjà figé).
      */
     public function cloturer(Poste $poste, string $motif = 'client', ?CarbonInterface $arretA = null): ?Session
     {
@@ -152,6 +182,15 @@ class PosteSessionService
         $brut     = $session->secondesConsommees();   // avant le changement d'état
         $secondes = $brut;
         $fin      = now();
+
+        // Session en pause : la pause en cours doit être ajoutée à duree_suspension, sinon
+        // secondesConsommees() d'une session terminée la compterait comme consommée.
+        $pauseEnCours = 0;
+        $coupure      = false;
+        if ($session->etat === 'en_pause' && $session->date_heure_suspension !== null) {
+            $pauseEnCours = max(0, $fin->getTimestamp() - $session->date_heure_suspension->getTimestamp());
+            $coupure      = $session->estInterrompueParCoupure();
+        }
 
         if ($arretA !== null && $session->etat === 'en_cours' && $session->date_heure_debut !== null) {
             $arret = $arretA->copy();
@@ -168,15 +207,19 @@ class PosteSessionService
         $montant = $this->montant($session, $secondes);
 
         $session->update([
-            'etat'                  => 'terminee',
-            'date_heure_fin_reelle' => $fin,
-            'motif_fin'             => $motif,
-            'duree_consommee'       => intdiv($secondes, 60),
-            'montant_consomme'      => $montant,
-            'montant_total'         => $montant,
+            'etat'                   => 'terminee',
+            'date_heure_fin_reelle'  => $fin,
+            'motif_fin'              => $motif,
+            'duree_consommee'        => intdiv($secondes, 60),
+            'montant_consomme'       => $montant,
+            'montant_total'          => $montant,
+            'duree_suspension'       => (int) $session->duree_suspension + $pauseEnCours,
+            'duree_coupure_secondes' => (int) $session->duree_coupure_secondes + ($coupure ? $pauseEnCours : 0),
         ]);
 
-        // Fin de session (fermeture, expiration, poste injoignable) : le poste passe en « Désactivé ».
+        $this->actualiserIncidentPoste($session->incident_id);
+
+        // Fin de session (fermeture, expiration, abandon) : le poste passe en « Désactivé ».
         // Il ne redevient disponible que lorsque le gérant clique sur « Activer ».
         $poste->update(['etat' => Poste::ETAT_DESACTIVE]);
 
@@ -198,14 +241,17 @@ class PosteSessionService
 
     /**
      * Clôture la session du poste si son forfait est épuisé, puis coupe Internet.
-     * Idempotent et sûr en concurrence (verrou de ligne) : appelable depuis le heartbeat
-     * ET depuis la maintenance planifiée.
+     * Idempotent et sûr en concurrence : appelable depuis le heartbeat ET depuis la maintenance.
      */
     public function expirerSiNecessaire(Poste $poste): ?Session
     {
         $apercu = $poste->sessionActive();
         if ($apercu === null || !$this->sessionExpiree($apercu)) {
             return null;
+        }
+
+        if (ResilienceService::horlogeBloquee()) {
+            return null;   // horloge suspecte : aucun calcul automatique
         }
 
         $session = DB::transaction(function () use ($poste) {
@@ -237,7 +283,8 @@ class PosteSessionService
     // ------------------------------------------------------------------
 
     /**
-     * Le poste redonne signe de vie après une panne : le temps d'injoignabilité n'est pas facturé.
+     * Micro-coupure : le poste redonne signe de vie après une panne plus longue que le délai
+     * d'injoignabilité mais sans avoir été figé. Le temps d'injoignabilité n'est pas facturé.
      *
      * @return int Secondes déduites
      */
@@ -251,7 +298,7 @@ class PosteSessionService
             $p = Poste::whereKey($poste->id)->lockForUpdate()->first();
             $s = $p?->sessionActive();
             if ($s === null || $s->etat !== 'en_cours') {
-                return 0;
+                return 0;   // une session figée n'est jamais déduite deux fois
             }
 
             // La panne ne peut pas avoir commencé avant le début ou la dernière reprise de la session
@@ -261,7 +308,7 @@ class PosteSessionService
                 $s->date_heure_reprise?->getTimestamp() ?? 0
             );
             $panne = now()->getTimestamp() - $debutPanne;
-            if ($panne <= Poste::DELAI_HORS_LIGNE) {
+            if ($panne <= Poste::delaiHorsLigne()) {
                 return 0;
             }
 
@@ -273,11 +320,61 @@ class PosteSessionService
     }
 
     /**
-     * Retour en ligne d'un poste (redémarrage, coupure) : déduit la panne, applique une éventuelle
-     * expiration, puis rétablit Internet si la session est toujours en cours.
+     * Le poste donne signe de vie alors que sa session est figée par une coupure :
+     * enregistre son retour (départ du délai d'abandon) et applique la politique de reprise.
+     * Idempotent : n'agit qu'au premier signe de vie après le gel.
+     *
+     * @return bool vrai si la session active du poste est (ou était) figée par une coupure
+     */
+    public function traiterRetourSiGele(Poste $poste): bool
+    {
+        $session = $poste->sessionActive();
+        if ($session === null || !$session->estInterrompueParCoupure()) {
+            return false;
+        }
+        if ($session->poste_revenu_at !== null) {
+            return true;   // déjà traité
+        }
+
+        $session->update(['poste_revenu_at' => now()]);
+
+        // Fin de l'incident d'un poste seul : la durée de la coupure est connue
+        if ($session->incident_id) {
+            $incident = Incident::find($session->incident_id);
+            if ($incident && $incident->type === Incident::TYPE_COUPURE_POSTE && $incident->fin_at === null) {
+                $incident->update([
+                    'fin_at'         => now(),
+                    'duree_secondes' => max(0, now()->getTimestamp() - $incident->debut_at->getTimestamp()),
+                ]);
+            }
+        }
+
+        if (ParametresResilience::politiqueReprise() === ParametresResilience::POLITIQUE_AUTO
+            && !ResilienceService::horlogeBloquee()) {
+            $repris = DB::transaction(function () use ($poste) {
+                $p = Poste::whereKey($poste->id)->lockForUpdate()->first();
+                return $p !== null && $this->reprendre($p);
+            });
+
+            if ($repris) {
+                Log::info("Poste {$poste->nom_poste} : session reprise automatiquement après la coupure (politique « auto »).");
+                $this->connecterReseau($poste);
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Retour en ligne d'un poste (redémarrage, coupure) : gère une session figée, sinon déduit
+     * la panne, applique une éventuelle expiration, puis rétablit Internet si la session tourne.
      */
     public function traiterRetourEnLigne(Poste $poste, ?CarbonInterface $dernierSigne): void
     {
+        if ($this->traiterRetourSiGele($poste)) {
+            return;
+        }
+
         $this->deduireTempsHorsLigne($poste, $dernierSigne);
 
         if ($this->expirerSiNecessaire($poste) !== null) {
@@ -291,49 +388,56 @@ class PosteSessionService
     }
 
     /**
-     * Clôture une session « en cours » dont le poste est injoignable depuis plus longtemps que la tolérance.
-     * Facturée jusqu'au dernier signe de vie ; Internet coupé.
+     * Clôture une session figée par une coupure si personne ne l'a reprise dans les délais :
+     *  - poste revenu : abandon_apres_retour_minutes après son retour ;
+     *  - poste jamais revenu : abandon_poste_absent_minutes après le gel.
+     * Facturée jusqu'à l'instant du gel ; Internet reste coupé. Politique « gérant » : jamais d'abandon automatique.
      */
-    public function cloturerSiInjoignable(Poste $poste, int $toleranceMinutes): ?Session
+    public function abandonnerSiNecessaire(Poste $poste): ?Session
     {
-        $session = DB::transaction(function () use ($poste, $toleranceMinutes) {
+        if (ParametresResilience::politiqueReprise() === ParametresResilience::POLITIQUE_GERANT
+            || ResilienceService::horlogeBloquee()) {
+            return null;
+        }
+
+        $session = DB::transaction(function () use ($poste) {
             $p = Poste::whereKey($poste->id)->lockForUpdate()->first();
             $s = $p?->sessionActive();
-            if ($s === null || $s->etat !== 'en_cours') {
+            if ($s === null || !$s->estInterrompueParCoupure()) {
                 return null;
             }
 
-            $dernier = $p->dernier_heartbeat;
-            if ($dernier !== null && $dernier->gt(now()->subMinutes($toleranceMinutes))) {
-                return null;   // revenu entre-temps ou tolérance pas encore écoulée
+            if ($s->poste_revenu_at !== null) {
+                $delai = ParametresResilience::abandonApresRetourMinutes();
+                if ($delai <= 0 || $s->poste_revenu_at->gt(now()->subMinutes($delai))) {
+                    return null;
+                }
+            } else {
+                $delai = ParametresResilience::abandonPosteAbsentMinutes();
+                $gel   = $s->date_heure_suspension;
+                if ($delai <= 0 || $gel === null || $gel->gt(now()->subMinutes($delai))) {
+                    return null;
+                }
             }
 
-            $arret = ($dernier === null || $dernier->lt($s->date_heure_debut)) ? $s->date_heure_debut : $dernier;
-
-            return $this->cloturer($p, 'hors_ligne', $arret);
+            return $this->cloturer($p, 'coupure');
         });
 
         if ($session === null) {
             return null;
         }
 
-        Log::warning("Poste {$poste->nom_poste} injoignable depuis plus de {$toleranceMinutes} min : session #{$session->id} clôturée automatiquement ({$session->montant_total} Ar, facturée jusqu'au dernier signe de vie).");
+        Log::warning("Poste {$poste->nom_poste} : session #{$session->id} clôturée après la coupure sans reprise ({$session->montant_total} Ar, facturée jusqu'au gel).");
         $this->deconnecterReseau($poste);
 
         return $session;
     }
 
-
-
     // ------------------------------------------------------------------
-    // Réseau (MikroTik) — mode dégradé : ne lève jamais d'exception
+    // Réseau : AccesInternetService est l'unique autorité (liaison par adresse MAC)
     // ------------------------------------------------------------------
 
-    /**
-     * Le compte HotSpot existe-t-il sur MikroTik ?
-     *
-     * @return bool|null true/false = vérifié, null = impossible à vérifier (MikroTik désactivé ou injoignable)
-     */
+    /** Le compte HotSpot existe-t-il sur MikroTik ? (conservé pour l'existant) */
     public function compteHotspotExiste(string $username): ?bool
     {
         if (!$this->mikrotikActif()) {
@@ -353,130 +457,65 @@ class PosteSessionService
         return (bool) config('mikrotik.enabled', true);
     }
 
-    /**
-     * Connecte le poste à Internet via MikroTik.
-     *
-     * @return bool|null true = connecté, false = échec (mode dégradé), null = non applicable
-     *                   (MikroTik désactivé, identifiants HotSpot ou MAC absents)
-     */
+    /** @return bool|null true = autorisé, false = échec routeur (mode dégradé), null = aucun routeur */
     public function connecterReseau(Poste $poste): ?bool
     {
-        if (!$this->mikrotikActif()) {
-            Log::info("MikroTik désactivé (MIKROTIK_ENABLED=false) : connexion Internet de {$poste->nom_poste} ignorée.");
-            return null;
-        }
-        if (!$poste->hotspot_username || !$poste->adresse_mac) {
-            Log::warning("Poste {$poste->nom_poste} : identifiants HotSpot ou adresse MAC absents, Internet non activé.");
-            return null;
-        }
-
-        try {
-            $this->mikroTik->connecterPosteHotspot(
-                $poste->hotspot_username,
-                $poste->hotspot_password ?? '',
-                $poste->adresse_mac,
-                $poste->adresse_ip
-            );
-            Log::info("MikroTik : poste {$poste->nom_poste} connecté à Internet.");
-            return true;
-        } catch (\Throwable $e) {
-            Log::warning("MikroTik : connexion de {$poste->nom_poste} échouée (mode dégradé, la session continue) : " . $e->getMessage());
-            return false;
-        }
+        return app(AccesInternetService::class)->autoriser($poste);
     }
 
-    /**
-     * Coupe l'accès Internet du poste.
-     *
-     * @return bool|null true = traité, false = échec (mode dégradé), null = non applicable
-     */
+    /** @return bool|null true = coupé, false = échec routeur (mode dégradé), null = aucun routeur */
     public function deconnecterReseau(Poste $poste): ?bool
     {
-        if (!$this->mikrotikActif()) {
-            Log::info("MikroTik désactivé (MIKROTIK_ENABLED=false) : coupure Internet de {$poste->nom_poste} ignorée.");
-            return null;
-        }
-        if (!$poste->adresse_mac) {
-            Log::info("Poste {$poste->nom_poste} : MAC absente, coupure réseau ignorée.");
-            return null;
-        }
-
-        try {
-            $coupe = $this->mikroTik->deconnecterPosteHotspot($poste->adresse_mac, $poste->hotspot_username);
-            Log::info($coupe
-                ? "MikroTik : Internet coupé pour {$poste->nom_poste}."
-                : "MikroTik : aucune session HotSpot active pour {$poste->nom_poste} (déjà coupé).");
-            return true;
-        } catch (\Throwable $e) {
-            Log::warning("MikroTik : coupure Internet de {$poste->nom_poste} échouée (mode dégradé, la session est tout de même terminée) : " . $e->getMessage());
-            return false;
-        }
+        return app(AccesInternetService::class)->couper($poste);
     }
 
     /**
-     * Aligne MikroTik sur l'état réel des sessions (auto-réparation) :
-     *  - poste avec session « en cours » mais sans session HotSpot → reconnecté ;
-     *  - poste sans session « en cours » mais encore connecté → coupé (YouTube résiduel).
-     * Rattrape un MikroTik tombé pendant une fermeture, ou redémarré en pleine session.
+     * Aligne le routeur sur l'état réel des sessions (auto-réparation).
      *
      * @return array{connectes:int, coupes:int, erreurs:int}
      */
     public function reconcilierReseau(): array
     {
-        $bilan = ['connectes' => 0, 'coupes' => 0, 'erreurs' => 0];
+        return app(AccesInternetService::class)->reconcilier();
+    }
 
-        if (!$this->mikrotikActif()) {
-            return $bilan;
+    // ------------------------------------------------------------------
+    // Outils internes
+    // ------------------------------------------------------------------
+
+    /** Instant de gel borné : pas avant le début / la dernière reprise, pas dans le futur. */
+    private function bornerGel(Session $session, ?CarbonInterface $a): CarbonInterface
+    {
+        $maintenant = now();
+        $gel        = $a !== null ? $a->copy() : $maintenant->copy();
+
+        if ($gel->gt($maintenant)) {
+            $gel = $maintenant->copy();
+        }
+        if ($session->date_heure_debut !== null && $gel->lt($session->date_heure_debut)) {
+            $gel = $session->date_heure_debut->copy();
+        }
+        if ($session->date_heure_reprise !== null && $gel->lt($session->date_heure_reprise)) {
+            $gel = $session->date_heure_reprise->copy();
         }
 
-        try {
-            $actives = $this->mikroTik->listHotspotActive();
-        } catch (\Throwable $e) {
-            Log::warning('MikroTik injoignable : réconciliation réseau ignorée (' . $e->getMessage() . ').');
-            $bilan['erreurs']++;
-            return $bilan;
+        return $gel;
+    }
+
+    /** L'incident d'un poste seul se résout tout seul quand plus aucune session n'est figée. */
+    private function actualiserIncidentPoste(?int $incidentId): void
+    {
+        if ($incidentId === null) {
+            return;
         }
 
-        $macsActives = [];
-        foreach ($actives as $ligne) {
-            $mac = strtoupper((string) ($ligne['mac-address'] ?? ''));
-            if ($mac !== '') {
-                $macsActives[$mac] = true;
-            }
+        $incident = Incident::find($incidentId);
+        if ($incident === null || $incident->type !== Incident::TYPE_COUPURE_POSTE || !$incident->estOuvert()) {
+            return;
         }
 
-        $cache = Cache::store('file');
-
-        foreach (Poste::whereNotNull('adresse_mac')->get() as $poste) {
-            $session          = $poste->etat === Poste::ETAT_DESACTIVE ? null : $poste->sessionActive();
-            $doitEtreConnecte = $session !== null && $session->etat === 'en_cours';
-            $estConnecte      = isset($macsActives[strtoupper($poste->adresse_mac)]);
-
-            if ($doitEtreConnecte && !$estConnecte) {
-                if (!$poste->estEnLigne() || !$poste->hotspot_username) {
-                    continue;   // PC éteint ou poste non configuré : rien à reconnecter
-                }
-                $cle = "reseau:reessai:{$poste->id}";
-                if ($cache->has($cle)) {
-                    continue;   // évite de répéter un échec toutes les 30 s
-                }
-                $res = $this->connecterReseau($poste);
-                if ($res === true) {
-                    $bilan['connectes']++;
-                } elseif ($res === false) {
-                    $bilan['erreurs']++;
-                    $cache->put($cle, true, 120);
-                }
-            } elseif (!$doitEtreConnecte && $estConnecte) {
-                $res = $this->deconnecterReseau($poste);
-                if ($res === true) {
-                    $bilan['coupes']++;
-                } elseif ($res === false) {
-                    $bilan['erreurs']++;
-                }
-            }
+        if (!Session::where('incident_id', $incident->id)->where('etat', 'en_pause')->exists()) {
+            $incident->acquitter(null);
         }
-
-        return $bilan;
     }
 }

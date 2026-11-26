@@ -2,17 +2,26 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('cyber_sessions', function (Blueprint $table) {
-            // État Wi-Fi spécifique (distinct du 'etat' général)
-            $table->enum('etat_wifi', ['connecte', 'deconnecte', 'termine'])
-                ->nullable()
-                ->after('etat');
+        $sqlite = DB::getDriverName() === 'sqlite';
+
+        Schema::table('cyber_sessions', function (Blueprint $table) use ($sqlite) {
+            // État Wi-Fi spécifique (distinct du 'etat' général).
+            // SQLite : un enum devient une contrainte CHECK qu'on ne peut plus élargir
+            // (or 'en_pause' est ajouté ensuite) → chaîne libre, validée par Session::WIFI_*.
+            if ($sqlite) {
+                $table->string('etat_wifi', 16)->nullable()->after('etat');
+            } else {
+                $table->enum('etat_wifi', ['connecte', 'deconnecte', 'termine'])
+                    ->nullable()
+                    ->after('etat');
+            }
 
             // Traçage des déconnexions/reconnexions
             $table->timestamp('deconnecte_at')->nullable()->after('etat_wifi');

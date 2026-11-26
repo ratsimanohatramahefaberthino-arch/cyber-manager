@@ -17,6 +17,9 @@
 		},
 		{
 			"path": "../cyber-manager-desinstalleur"
+		},
+		{
+			"path": "../cyber-manager-server"
 		}
 	],
 	"settings": {}

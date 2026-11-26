@@ -5,7 +5,6 @@
             <p class="break-all font-mono text-xl font-extrabold text-slate-900 sm:text-2xl">{{ $url }}</p>
             <p class="text-sm text-slate-600">
                 Cette adresse est déjà écrite dans le fichier à télécharger : rien à saisir sur les postes.
-                Les postes doivent être branchés sur le même réseau que ce serveur.
             </p>
         </div>
 
@@ -16,10 +15,9 @@
     </div>
 
     <div class="mt-4 space-y-2 text-sm">
-        <p class="rounded-lg bg-white/70 px-3 py-2 text-slate-600">
-            <strong class="font-semibold text-slate-800">Important :</strong>
-            si l'adresse de ce serveur change un jour, les postes déjà installés ne le retrouveront plus.
-            Demandez à votre technicien de la réserver dans le routeur (adresse « réservée » ou « statique »).
+        <p class="rounded-lg bg-emerald-50 px-3 py-2 text-emerald-800">
+            <strong class="font-semibold">Découverte automatique active :</strong>
+            Si l'adresse IP de ce serveur change un jour (changement de box, routeur redémarré), les postes clients retrouvent automatiquement ce serveur sur le réseau local sans aucune reconfiguration.
         </p>
 
         @if ($localhost)
@@ -29,9 +27,8 @@
         @endif
 
         @if (count($ips) > 1)
-            <p class="rounded-lg bg-amber-50 px-3 py-2 text-amber-800">
-                Cet ordinateur a plusieurs adresses : {{ implode(' · ', $ips) }}.
-                Si l'adresse affichée n'est pas celle du réseau des postes, ouvrez cette page depuis un autre PC du réseau avec la bonne adresse.
+            <p class="rounded-lg bg-slate-100 px-3 py-2 text-slate-700">
+                Adresses réseau disponibles : {{ implode(' · ', $ips) }}.
             </p>
         @endif
     </div>

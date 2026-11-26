@@ -33,6 +33,15 @@ class AppareilWifi extends Model
         'derniere_connexion' => 'datetime',
     ];
 
+
+    protected static function booted(): void
+    {
+        static::deleting(function (AppareilWifi $appareil) {
+            Session::where('appareil_wifi_id', $appareil->id)->update(['appareil_wifi_id' => null]);
+            Voucher::where('appareil_wifi_id', $appareil->id)->update(['appareil_wifi_id' => null]);
+        });
+    }
+
     public function sessions(): HasMany
     {
         return $this->hasMany(Session::class, 'appareil_wifi_id');

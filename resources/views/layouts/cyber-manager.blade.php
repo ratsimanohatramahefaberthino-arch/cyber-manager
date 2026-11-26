@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="fr" x-data="{ sombre: localStorage.getItem('cm_theme') === 'dark' }" x-bind:class="sombre ? 'dark' : ''">
+<html lang="fr" x-data="{ sombre: localStorage.getItem('cm_theme') === 'dark' }" x-bind:class="sombre ? 'dark' : ''" class="h-full">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -10,7 +10,6 @@
     <style>[x-cloak]{display:none !important}</style>
     
     <script>
-        // Empêcher le flash blanc au chargement si le mode sombre est activé
         if (localStorage.getItem('cm_theme') === 'dark') {
             document.documentElement.classList.add('dark');
         }
@@ -48,7 +47,7 @@
                         const r = await fetch(url, { headers: { 'Accept': 'application/json' } });
                         const d = await r.json();
                         this.etat = d.connecte ? 'ok' : 'ko';
-                        this.env = d.environnement || '';
+                        this.env = '';
                         this.titre = d.connecte ? (d.identity || '') + ' · RouterOS ' + (d.version || '') : (d.erreur || 'Injoignable');
                     } catch (e) { this.etat = 'ko'; this.titre = 'Statut indisponible'; }
                 },
@@ -79,27 +78,34 @@
     $cyber = \App\Models\CyberSetting::tous();
     $estAdmin = Auth::user()?->estAdmin() ?? false;
 
-$liens = [
+    $liens = [
         ['route' => 'dashboard',          'motif' => 'dashboard',        'label' => 'Tableau de Bord',    'icone' => 'home'],
-        ['route' => 'postes.index',       'motif' => 'postes.*',         'label' => 'Postes',       'icone' => 'desktop'],
-        ['route' => 'wifi.index',         'motif' => 'wifi.*',           'label' => 'Wi-Fi',        'icone' => 'wifi'],
-        ['route' => 'hotspot.index',      'motif' => 'hotspot.*',        'label' => 'HotSpot',      'icone' => 'key'],
-        ['route' => 'tarifs.index',       'motif' => 'tarifs.*',         'label' => 'Tarifs',       'icone' => 'tag'],
-        ['route' => 'historique.index',   'motif' => 'historique.*',     'label' => 'Historique',   'icone' => 'archive'],
-        ['route' => 'statistiques.index', 'motif' => 'statistiques.*',   'label' => 'Statistiques', 'icone' => 'chart'],
-        ['route' => 'parametres.index',   'motif' => ['parametres.*', 'enregistrement.*', 'portail.*'], 'label' => 'Paramètres', 'icone' => 'tag'],
+        ['route' => 'postes.index',       'motif' => 'postes.*',         'label' => 'Postes',             'icone' => 'desktop'],
+        ['route' => 'wifi.index',         'motif' => 'wifi.*',           'label' => 'Wi-Fi',              'icone' => 'wifi'],
+        ['route' => 'hotspot.index',      'motif' => 'hotspot.*',        'label' => 'HotSpot',            'icone' => 'key'],
+        ['route' => 'tarifs.index',       'motif' => 'tarifs.*',         'label' => 'Tarifs',             'icone' => 'tag'],
+        ['route' => 'historique.index',   'motif' => 'historique.*',     'label' => 'Historique',         'icone' => 'archive'],
+        ['route' => 'statistiques.index', 'motif' => 'statistiques.*',   'label' => 'Statistiques',       'icone' => 'chart'],
     ];
-    $liens = array_values(array_filter($liens, fn ($l) => $estAdmin || $l['route'] !== 'parametres.index'));
-    $enParametres = request()->routeIs('parametres.*', 'enregistrement.*', 'portail.*');
 
+    if ($estAdmin) {
+        $liens[] = ['route' => 'parametres.index', 'motif' => ['parametres.*', 'enregistrement.*', 'portail.*'], 'label' => 'Paramètres', 'icone' => 'tag'];
+    } else {
+        $liens[] = ['route' => 'profile.edit', 'motif' => ['profile.*', 'parametres.profil'], 'label' => 'Mon Profil', 'icone' => 'pencil'];
+    }
+
+    $enParametres = $estAdmin && request()->routeIs('parametres.*', 'enregistrement.*', 'portail.*', 'incidents.*') && !request()->routeIs('parametres.profil', 'profile.*');
+    
     try {
         $nbConflits = $estAdmin ? \App\Models\Poste::whereNotNull('conflit_identite_at')->count() : 0;
     } catch (\Throwable) {
         $nbConflits = 0;
     }
+
+    $routeurConfigure = filled(\App\Models\CyberSetting::reseau('mikrotik_host'));
 @endphp
 
-<body x-data="cmSidebar()" class="min-h-screen bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
+<body x-data="cmSidebar()" class="h-full overflow-hidden bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
 
     {{-- Toasts Unifiés --}}
     <div x-data="{ items: [] }"
@@ -110,11 +116,11 @@ $liens = [
         </template>
     </div>
 
-    {{-- Barre de progression (chargement long) --}}
+    {{-- Barre de progression --}}
     <div x-data="{ chargement: false }" @cm-loading.window="chargement = $event.detail" x-show="chargement" x-cloak
          class="fixed left-0 top-0 z-[1000] h-1 w-full bg-violet-600 animate-pulse"></div>
 
-    <div class="flex h-screen overflow-hidden">
+    <div class="flex h-full w-full overflow-hidden">
 
         {{-- Sidebar desktop --}}
         <aside :class="open ? 'w-64' : 'w-[72px]'"
@@ -130,7 +136,6 @@ $liens = [
                 </button>
             </div>
 
-            {{-- NAV DESKTOP CORRIGÉE --}}
             <nav class="sidebar-scroll flex-1 space-y-1 overflow-y-auto overflow-x-hidden p-2">
                 @foreach($liens as $lien)
                     @php $actif = request()->routeIs(...(array) $lien['motif']); @endphp
@@ -169,7 +174,6 @@ $liens = [
                     </span>
                     <span class="text-base font-semibold text-white">{{ $cyber['nom_cyber'] ?? 'Cyber Manager' }}</span>
                 </div>
-                {{-- NAV MOBILE CORRIGÉE --}}
                 <nav class="sidebar-scroll flex-1 space-y-1 overflow-y-auto overflow-x-hidden p-2">
                     @foreach($liens as $lien)
                         @php $actif = request()->routeIs(...(array) $lien['motif']); @endphp
@@ -185,6 +189,7 @@ $liens = [
             </aside>
         </div>
 
+        {{-- Zone de contenu --}}
         <div class="flex flex-1 flex-col overflow-hidden">
             <header class="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
                 <button type="button" @click="mobileOpen = true" class="rounded-lg p-2 text-slate-500 hover:bg-slate-100 sm:hidden">
@@ -199,16 +204,28 @@ $liens = [
                             <span>{{ $nbConflits }} conflit(s) d'identité de poste</span>
                         </a>
                     @endif
-                    <div x-data="mikrotikStatut('{{ route('mikrotik.statut') }}')" :title="titre"
-                         class="hidden items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium sm:flex"
-                         :class="{ 'border-emerald-200 bg-emerald-50 text-emerald-700': etat === 'ok', 'border-rose-200 bg-rose-50 text-rose-700': etat === 'ko', 'border-slate-200 bg-slate-50 text-slate-500': etat === 'chargement' }">
-                        <span x-text="etat === 'ko' ? '○' : '●'"></span>
-                        <span x-text="etat === 'ok' ? 'MikroTik connecté' : (etat === 'ko' ? 'MikroTik déconnecté' : 'MikroTik…')"></span>
-                        <span x-show="env" x-cloak x-text="env.toUpperCase()" class="rounded bg-white/70 px-1 text-[10px] tracking-wide"></span>
-                    </div>
+
+                    {{-- Statut réseau propre pour soutenance : plus aucun mot 'TEST' --}}
+                    @if($routeurConfigure)
+                        <div x-data="mikrotikStatut('{{ route('mikrotik.statut') }}')" :title="titre"
+                             class="hidden items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium sm:flex"
+                             :class="{ 'border-emerald-200 bg-emerald-50 text-emerald-700': etat === 'ok', 'border-amber-200 bg-amber-50 text-amber-700': etat === 'ko', 'border-slate-200 bg-slate-50 text-slate-500': etat === 'chargement' }">
+                            <span x-text="etat === 'ko' ? '○' : '●'"></span>
+                            <span x-text="etat === 'ok' ? 'MikroTik connecté' : (etat === 'ko' ? 'Routeur injoignable' : 'Vérification…')"></span>
+                        </div>
+                    @else
+                        <div class="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 sm:flex" title="Gestion autonome des postes clients sur le réseau local">
+                            <span>●</span>
+                            <span>Mode Réseau Local</span>
+                        </div>
+                    @endif
                 </div>
             </header>
 
+            {{-- Bandeau incidents --}}
+            <x-bandeau-incidents />
+
+            {{-- Défilement unique --}}
             <main class="flex-1 overflow-y-auto p-4 sm:p-6 dark:bg-slate-950">
                 @if((config('app.debug') || config('app.env') !== 'production') && !request()->routeIs('parametres.production.*'))
                     <a href="{{ route('parametres.production.index') }}"
@@ -218,7 +235,6 @@ $liens = [
                     </a>
                 @endif
 
-                {{-- Fil d'Ariane --}}
                 @if($enParametres)
                     <nav class="mb-4 flex items-center gap-2 text-sm text-slate-500">
                         <a href="{{ route('dashboard') }}" class="hover:text-slate-900 dark:hover:text-white">Dashboard</a>

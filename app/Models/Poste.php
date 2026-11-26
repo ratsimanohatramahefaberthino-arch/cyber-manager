@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
+use App\Services\ParametresResilience;
 
 class Poste extends Model
 {
@@ -73,10 +74,22 @@ class Poste extends Model
             ->first();
     }
 
+    /** Délai (s) sans heartbeat avant de considérer le poste hors ligne : réglable (page « Résilience »). */
+    public static function delaiHorsLigne(): int
+    {
+        return ParametresResilience::delaiInjoignableSecondes();
+    }
+
+    /** Délai (s) sans réponse du serveur avant que l'AGENT verrouille le poste : réglable. */
+    public static function delaiGraceAgent(): int
+    {
+        return ParametresResilience::delaiGraceAgentSecondes();
+    }
+
     public function estEnLigne(): bool
     {
         return $this->dernier_heartbeat
-            && $this->dernier_heartbeat->gt(now()->subSeconds(self::DELAI_HORS_LIGNE));
+            && $this->dernier_heartbeat->gt(now()->subSeconds(self::delaiHorsLigne()));
     }
 
     public function estConnecte(): bool

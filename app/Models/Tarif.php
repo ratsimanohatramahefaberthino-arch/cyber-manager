@@ -29,6 +29,13 @@ class Tarif extends Model
         'arrondi_actif'      => 'boolean',
     ];
 
+    protected static function booted(): void
+    {
+        static::deleting(function (Tarif $tarif) {
+            Session::where('tarif_id', $tarif->id)->update(['tarif_id' => null]);
+        });
+    }
+
     public function sessions(): HasMany
     {
         return $this->hasMany(Session::class);

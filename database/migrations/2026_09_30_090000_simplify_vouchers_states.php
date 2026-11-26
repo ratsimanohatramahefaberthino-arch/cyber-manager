@@ -7,6 +7,11 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
+    private function estMysql(): bool
+    {
+        return in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
+    }
+
     public function up(): void
     {
         // États conservés : disponible, en_cours, utilise.
@@ -17,9 +22,12 @@ return new class extends Migration
             ->whereIn('etat', ['expire', 'desactive', 'annule'])
             ->update(['etat' => 'utilise']);
 
-        DB::statement(
-            "ALTER TABLE `vouchers` MODIFY `etat` ENUM('disponible','en_cours','utilise') NOT NULL DEFAULT 'disponible'"
-        );
+        // MySQL/MariaDB uniquement (voir 2026_09_28_210100) : sur SQLite la colonne reste une chaîne.
+        if ($this->estMysql()) {
+            DB::statement(
+                "ALTER TABLE `vouchers` MODIFY `etat` ENUM('disponible','en_cours','utilise') NOT NULL DEFAULT 'disponible'"
+            );
+        }
 
         Schema::table('vouchers', function (Blueprint $table) {
             // Protection manuelle contre la suppression accidentelle
@@ -35,8 +43,10 @@ return new class extends Migration
             $table->dropColumn('protege');
         });
 
-        DB::statement(
-            "ALTER TABLE `vouchers` MODIFY `etat` ENUM('disponible','en_cours','utilise','expire','desactive','annule') NOT NULL DEFAULT 'disponible'"
-        );
+        if ($this->estMysql()) {
+            DB::statement(
+                "ALTER TABLE `vouchers` MODIFY `etat` ENUM('disponible','en_cours','utilise','expire','desactive','annule') NOT NULL DEFAULT 'disponible'"
+            );
+        }
     }
 };

@@ -60,11 +60,38 @@ class PortailController extends Controller
         return PortailConfig::defauts();
     }
 
+    /**
+     * Détecte dynamiquement l'adresse IP de la passerelle et teste le port API 8728 (Règle 1 & 2).
+     */
+    public function detecterRouteur(): JsonResponse
+    {
+        $passerelle = ReseauService::passerelleParDefaut();
+        $ipServeur  = ReseauService::ipPrincipale();
+        $portActif  = false;
+
+        if ($passerelle) {
+            $portActif = ReseauService::testerPort($passerelle, 8728, 1.2);
+        }
+
+        return response()->json([
+            'succes'     => (bool) $passerelle,
+            'passerelle' => $passerelle,
+            'ip_serveur' => $ipServeur,
+            'port_api_ouvert' => $portActif,
+            'message'    => $passerelle
+                ? ($portActif
+                    ? "Routeur MikroTik détecté à l'adresse {$passerelle} (Port API 8728 accessible)."
+                    : "Passerelle détectée à l'adresse {$passerelle}. Vérifiez si l'API MikroTik (port 8728) est activée.")
+                : "Aucune passerelle par défaut n'a été détectée. Vérifiez votre câble réseau ou connexion Wi-Fi.",
+        ]);
+    }
+
     public function adminIndex(Request $request)
     {
         $config  = PortailConfig::charger();
         $port    = (int) ($request->getPort() ?: 80);
-        $ip      = $this->ipServeur($this->mikroTik);
+        $mt      = new MikroTikService();
+        $ip      = $this->ipServeur($mt);
         $domaine = CyberSetting::reseau('portail_domaine', PortailConfig::DOMAINE_DEFAUT);
         $tarif   = $this->tarifService->tarifWifi();
         $suffixe = ($port !== 80 ? ':' . $port : '') . '/portail';
@@ -157,6 +184,8 @@ class PortailController extends Controller
         }
         if ($routeurModifie) {
             Cache::forget('mikrotik.statut');
+            Cache::forget('wifi_sync_etat_routeur');
+            Cache::forget('wifi_sync_derniere_tentative');
         }
 
         $retour = redirect()->route('portail.admin')->with('onglet', $d['onglet'] ?? 'general');
@@ -274,6 +303,10 @@ class PortailController extends Controller
             CyberSetting::setReseau('portail_ip_synchronisee', $ip);
         }
 
+        Cache::forget('mikrotik.statut');
+        Cache::forget('wifi_sync_etat_routeur');
+        Cache::forget('wifi_sync_derniere_tentative');
+
         return ['ok' => $ok, 'message' => $message];
     }
 
@@ -318,16 +351,16 @@ class PortailController extends Controller
             return $manuelle;
         }
 
+        // 1. Détection locale de l'IP faisant face au routeur MikroTik
         try {
-            if (function_exists('socket_create')) {
-                $ip = $mt->detecterIpLocaleVersRouteur();
-                if ($ip && $this->ipUtilisable($ip)) {
-                    return $ip;
-                }
+            $ip = $mt->detecterIpLocaleVersRouteur();
+            if ($ip && $this->ipUtilisable($ip)) {
+                return $ip;
             }
         } catch (\Throwable) {
         }
 
+        // 2. Repli : route principale du système
         $ip = ReseauService::ipPrincipale();
 
         return $ip && $this->ipUtilisable($ip) ? $ip : null;

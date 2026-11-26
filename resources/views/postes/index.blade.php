@@ -1,8 +1,8 @@
 @extends('layouts.cyber-manager', ['title' => 'Postes — Cyber Manager'])
 
 @section('content')
-{{-- Styles volontairement en CSS "pur" : ils ne dépendent pas de la compilation Tailwind (cause des modales géantes / z-index ignorés) --}}
 <style>
+    /* Modales & Overlays */
     .cm-overlay { position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; padding: 16px; }
     .cm-backdrop { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: rgba(15, 23, 42, .6); }
     .cm-confirm { position: relative; width: 100%; max-width: 22rem; background: #fff; border-radius: 14px; padding: 22px 20px; text-align: center; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, .35); }
@@ -16,6 +16,82 @@
     .cm-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 14px; }
     .cm-table th { position: sticky; top: 0; background: #f1f5f9; text-align: left; padding: 8px; font-size: 12px; border-bottom: 1px solid #e2e8f0; }
     .cm-table td { padding: 8px; border-bottom: 1px solid #f1f5f9; white-space: nowrap; }
+
+    /* Layout Postes Stable & Résistant */
+    .cm-postes-container {
+        display: flex;
+        flex-direction: row;
+        gap: 1.25rem;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        align-items: stretch;
+    }
+    @media (max-width: 1024px) {
+        .cm-postes-container {
+            flex-direction: column;
+        }
+    }
+    .cm-postes-aside {
+        width: 20rem;
+        min-width: 20rem;
+        max-width: 20rem;
+        flex-shrink: 0;
+    }
+    @media (max-width: 1024px) {
+        .cm-postes-aside {
+            width: 100%;
+            min-width: 100%;
+            max-width: 100%;
+        }
+    }
+    .cm-postes-main {
+        flex: 1 1 0%;
+        min-width: 0;
+        width: 100%;
+    }
+    .cm-details-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+        gap: 1.5rem;
+        padding: 1.5rem;
+    }
+    @media (max-width: 1120px) {
+        .cm-details-grid {
+            grid-template-columns: 1fr;
+            gap: 1.25rem;
+        }
+    }
+    .cm-info-row {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        margin-bottom: 0.5rem;
+    }
+    .cm-info-label {
+        width: 9.5rem;
+        min-width: 9.5rem;
+        flex-shrink: 0;
+        text-align: right;
+        font-size: 0.875rem;
+        color: #64748b;
+    }
+    .cm-info-val {
+        flex: 1 1 0%;
+        min-width: 0;
+        border-radius: 0.375rem;
+        border: 1px solid #fef3c7;
+        background-color: rgba(254, 243, 199, 0.7);
+        padding: 0.375rem 0.75rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.875rem;
+        color: #0f172a;
+    }
+    .dark .cm-info-label { color: #94a3b8; }
+    .dark .cm-info-val { background-color: #1e293b; border-color: #334155; color: #f8fafc; }
+    .dark .cm-confirm { background-color: #1e293b; color: #f8fafc; }
+    .dark .cm-confirm h3 { color: #f8fafc; }
+    .dark .cm-confirm p { color: #94a3b8; }
 </style>
 
 <script>
@@ -79,6 +155,9 @@ function postesApp() {
 
         init() {
             this.postes.forEach(p => this.nonLusVus[p.id] = p.non_lus ?? 0);
+            if (this.postes.length > 0 && !this.selId) {
+                this.choisir(this.postes[0].id);
+            }
             setInterval(() => this.maintenant = Date.now(), 1000);
             setInterval(() => this.rafraichir(), 3000);
             document.addEventListener('click', () => this.menu.ouvert = false);
@@ -97,7 +176,7 @@ function postesApp() {
         },
         get totalNonLus() { return this.postes.filter(p => p.id !== this.selId).reduce((t, p) => t + (p.non_lus || 0), 0); },
 
-        icone: svgIcone, libelle(e) { return LIBELLES[e] || e; }, mode(m) { return MODES[m] || m; },
+        icone: svgIcone, libelle(e) { return LIBELLES[e] || e; }, mode(m) { return (m === 'forfait' ? 'Forfait' : (m === 'postpaye' ? 'Postpayé' : (m === 'libre' ? 'Session libre' : m))); },
         internet(v) { return INTERNET[v] || 'En attente'; },
         classeBouton(c) { return BOUTONS[c] || BOUTONS.gris; }, fmtAr,
 
@@ -147,20 +226,24 @@ function postesApp() {
                     if (sidNow !== this.chatSession) {
                         this.chatSession = sidNow;
                         this.chat = []; this.chatDernier = 0;
-                        if (sidNow) await this.chargerChat(true);
+                        if (sidNow && this.sel?.etat !== 'hors_ligne') await this.chargerChat(true);
                     }
                 }
-                if (this.selId && (this.sel?.etat === 'occupe' || this.sel?.etat === 'desactive')) this.chargerChat(false);
+                if (this.selId && (this.sel?.etat === 'occupe' || this.sel?.etat === 'desactive')) {
+                    this.chargerChat(false);
+                }
             } catch (e) { this.horsServeur = true; }
         },
 
         choisir(id) {
             this.selId = id; this.chat = []; this.chatDernier = 0;
             this.chatSession = this.sel?.session?.id ?? null;
-            if (this.sel?.session) this.chargerChat(true);
+            if (this.sel?.session && this.sel?.etat !== 'hors_ligne') this.chargerChat(true);
         },
 
         ouvrirMenu(e, id) {
+            const poste = this.postes.find(p => p.id === id);
+            if (!poste || !poste.actions || poste.actions.length === 0) return;
             if (this.selId !== id) this.choisir(id);
             this.menu = { ouvert: true, x: Math.min(e.clientX, window.innerWidth - 220), y: Math.min(e.clientY, window.innerHeight - 320), id };
         },
@@ -237,6 +320,7 @@ function postesApp() {
             } catch (e) { this.erreurLigne = 'Serveur injoignable.'; }
             this.enregLigne = false;
         },
+
         demanderSupprimerLigne(index) {
             const ligne = this.lignesForfait[index];
             this.confirm = {
@@ -263,6 +347,7 @@ function postesApp() {
                 }
             };
         },
+
         selectionnerLigne(l) {
             this.ligneSelectionnee = l.montant;
             this.form.montantManuel = '';
@@ -278,6 +363,7 @@ function postesApp() {
                 this.form.m = Math.round(totalMin % 60);
             }
         },
+
         calculerDepuisDuree() {
             this.ligneSelectionnee = null;
             const d = (Number(this.form.h) * 60) + Number(this.form.m);
@@ -308,7 +394,7 @@ function postesApp() {
 
         async chargerChat(reset) {
             const id = this.selId;
-            if (!id) return;
+            if (!id || this.sel?.etat === 'hors_ligne') return;
             try {
                 const r = await cmFetch(`${POSTES_URL}/${id}/chat?apres=${reset ? 0 : this.chatDernier}`);
                 const d = await r.json();
@@ -325,6 +411,10 @@ function postesApp() {
         },
 
         async envoyerMessage() {
+            if (this.sel?.etat === 'hors_ligne') {
+                this.afficher("Impossible : le poste est non présent.", false);
+                return;
+            }
             const t = this.texte.trim();
             if (!t || !this.selId || this.envoiChat) return;
             const id = this.selId;
@@ -351,18 +441,23 @@ function postesApp() {
 }
 </script>
 
-<div x-data="postesApp()" x-init="init()" class="mx-auto flex h-[calc(100vh-7.5rem)] max-w-[1500px] flex-col">
-    <div class="mb-3 flex items-center justify-between">
+<div x-data="postesApp()" x-init="init()" class="w-full space-y-4">
+    {{-- En-tête de la page --}}
+    <div class="flex items-center justify-between">
         <div>
-            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Postes clients</h1>
-            <p class="text-sm text-slate-500" x-text="bilan"></p>
+            <h1 class="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">Postes clients</h1>
+            <p class="text-sm text-slate-500 dark:text-slate-400" x-text="bilan"></p>
         </div>
     </div>
 
-    <div class="flex min-h-0 flex-1 flex-row gap-4">
-        <aside class="flex w-80 shrink-0 flex-col overflow-hidden rounded-2xl border border-indigo-950 bg-indigo-950 shadow-sm">
-            <div class="border-b border-white/10 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-indigo-300">Postes de travail</div>
-            <div class="flex-1 space-y-1.5 overflow-y-auto p-2">
+    {{-- Conteneur principal Postes --}}
+    <div class="cm-postes-container">
+        {{-- Colonne de gauche : Liste des postes --}}
+        <aside class="cm-postes-aside flex flex-col overflow-hidden rounded-2xl border border-indigo-950 bg-indigo-950 shadow-sm">
+            <div class="border-b border-white/10 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-indigo-300">
+                Postes de travail
+            </div>
+            <div class="max-h-[calc(100vh-14rem)] space-y-1.5 overflow-y-auto p-2">
                 <template x-for="p in postes" :key="p.id">
                     <button type="button" @click="choisir(p.id)" @contextmenu.prevent.stop="ouvrirMenu($event, p.id)"
                             :class="selId === p.id ? 'bg-white text-slate-900 shadow' : 'bg-white/5 text-indigo-100 hover:bg-white/10'"
@@ -370,7 +465,8 @@ function postesApp() {
                         <span x-html="icone(p.etat)" class="shrink-0"></span>
                         <span class="min-w-0 flex-1">
                             <span class="block truncate text-sm font-semibold" x-text="p.nom"></span>
-                            <span class="block truncate text-xs" :class="selId === p.id ? 'text-slate-500' : 'text-indigo-300'" x-text="libelle(p.etat)"></span>
+                            <span class="block truncate text-xs" :class="selId === p.id ? 'text-slate-500' : 'text-indigo-300'"
+                                  x-text="p.session?.pause?.type?.startsWith('coupure') ? '⚡ Conservée (coupure)' : (p.session?.pause?.type === 'manuelle' ? '⏸ Pause manuelle' : libelle(p.etat))"></span>
                         </span>
                         <span x-show="p.session" x-cloak class="shrink-0 font-mono text-xs font-bold" :class="selId === p.id ? 'text-slate-700' : 'text-amber-300'" x-text="tempsListe(p)"></span>
                     </button>
@@ -378,131 +474,208 @@ function postesApp() {
             </div>
         </aside>
 
-        <section class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        {{-- Colonne de droite : Détails du poste sélectionné --}}
+        <section class="cm-postes-main flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <template x-if="!sel">
-                <div class="flex flex-1 flex-col items-center justify-center p-10 text-center text-slate-400">
+                <div class="flex flex-1 flex-col items-center justify-center p-14 text-center text-slate-400">
                     <div class="mb-3 opacity-40" x-html="icone('disponible', 'h-16 w-16')"></div>
                     Sélectionnez un poste dans la liste pour voir ses détails.
                 </div>
             </template>
 
             <template x-if="sel">
-                <div class="flex min-h-0 flex-1 flex-col">
-                    <div class="flex items-center gap-3 border-b border-slate-100 bg-slate-50 px-6 py-4">
+                <div class="flex flex-col">
+                    {{-- 1. Titre du poste & statut --}}
+                    <div class="flex items-center gap-3 border-b border-slate-100 bg-slate-50 px-6 py-4 rounded-t-2xl dark:border-slate-800 dark:bg-slate-800/50">
                         <span x-html="icone(sel.etat, 'h-12 w-12')"></span>
-                        <div class="min-w-0 flex-1"><h2 class="truncate text-xl font-bold text-slate-900" x-text="sel.nom"></h2></div>
-                        <span class="rounded-full px-3 py-1 text-xs font-bold text-white" :style="`background:${({disponible:'#16a34a',occupe:'#d97706',suspendu:'#7c3aed',verrouille:'#dc2626',desactive:'#64748b',hors_ligne:'#64748b'})[sel.etat]}`" x-text="libelle(sel.etat)"></span>
+                        <div class="min-w-0 flex-1">
+                            <h2 class="truncate text-xl font-bold text-slate-900 dark:text-white" x-text="sel.nom"></h2>
+                            <p class="text-xs text-slate-500 dark:text-slate-400" x-text="sel.ip ? 'IP : ' + sel.ip : 'IP non attribuée'"></p>
+                        </div>
+                        <span class="rounded-full px-3 py-1 text-xs font-bold text-white shadow-sm" :style="`background:${({disponible:'#16a34a',occupe:'#d97706',suspendu:'#7c3aed',verrouille:'#dc2626',desactive:'#64748b',hors_ligne:'#64748b'})[sel.etat]}`" x-text="libelle(sel.etat)"></span>
                     </div>
 
-                    <div class="grid min-h-0 flex-1 grid-cols-1 gap-0 overflow-y-auto lg:grid-cols-2">
-                        <div class="space-y-2 p-6">
-                            <div class="flex items-center gap-3 mb-3">
-                                <span class="w-40 shrink-0 text-right text-sm text-slate-500">État</span>
-                                <span class="flex-1 rounded border border-amber-100 bg-amber-50/70 px-3 py-1.5 font-mono text-sm text-slate-900 font-bold" x-text="libelle(sel.etat)"></span>
+                    {{-- 2. Barre d'actions immédiatement accessible en haut --}}
+                    <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-100/70 px-6 py-3 dark:border-slate-800 dark:bg-slate-800/30">
+                        <template x-for="a in sel.actions" :key="a.cle">
+                            <button type="button" @click="demanderConfirm(sel.id, a.cle)" :disabled="enCours !== null" :class="classeBouton(a.couleur)" class="rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition disabled:opacity-50 flex items-center gap-2 cursor-pointer">
+                                <span x-show="enCours === a.cle" class="animate-spin h-3.5 w-3.5 border-2 border-white border-t-transparent rounded-full"></span>
+                                <span x-text="a.label"></span>
+                            </button>
+                        </template>
+
+                        {{-- Message informatif si aucune action n'est disponible (ex: poste hors ligne sans session) --}}
+                        <div x-show="sel.actions.length === 0" class="text-xs text-slate-500 italic py-1 dark:text-slate-400">
+                            <span x-show="sel.etat === 'hors_ligne'">Poste éteint ou injoignable sur le réseau local. Aucune action requise.</span>
+                            <span x-show="sel.etat !== 'hors_ligne'">Aucune action disponible pour cet état.</span>
+                        </div>
+                    </div>
+
+                    {{-- 3. Zone de contenu principale (2 colonnes sans écrasement) --}}
+                    <div class="cm-details-grid">
+                        {{-- Colonne Infos Session --}}
+                        <div class="flex flex-col">
+                            <h3 class="mb-3 text-sm font-semibold text-slate-700 dark:text-slate-200 uppercase tracking-wider text-xs">Informations de session</h3>
+
+                            <div class="cm-info-row">
+                                <span class="cm-info-label">État du poste</span>
+                                <span class="cm-info-val font-bold" x-text="libelle(sel.etat)"></span>
                             </div>
 
                             <template x-if="sel.session">
-                                <div class="space-y-2">
-                                    <div class="flex items-center gap-3"><span class="w-40 shrink-0 text-right text-sm text-slate-500">Type</span><span class="flex-1 rounded border border-amber-100 bg-amber-50/70 px-3 py-1.5 font-mono text-sm text-slate-900" x-text="mode(sel.session.mode)"></span></div>
-                                    <div class="flex items-center gap-3" x-show="sel.session.mode === 'forfait'"><span class="w-40 shrink-0 text-right text-sm text-slate-500">Forfait</span><span class="flex-1 rounded border border-amber-100 bg-amber-50/70 px-3 py-1.5 font-mono text-sm text-slate-900" x-text="fmtAr(sel.session.forfait_total)"></span></div>
-                                    <div class="flex items-center gap-3"><span class="w-40 shrink-0 text-right text-sm text-slate-500">Début</span><span class="flex-1 rounded border border-amber-100 bg-amber-50/70 px-3 py-1.5 font-mono text-sm text-slate-900" x-text="debutAffiche(sel)"></span></div>
-                                    <div class="flex items-center gap-3" x-show="sel.session.mode === 'forfait'"><span class="w-40 shrink-0 text-right text-sm text-slate-500">Temps restant</span><span class="flex-1 rounded border border-amber-100 bg-amber-50/70 px-3 py-1.5 font-mono text-sm text-slate-900 font-bold" x-text="restant(sel)"></span></div>
-                                    <div class="flex items-center gap-3" x-show="sel.session.mode !== 'forfait'"><span class="w-40 shrink-0 text-right text-sm text-slate-500">Temps écoulé</span><span class="flex-1 rounded border border-amber-100 bg-amber-50/70 px-3 py-1.5 font-mono text-sm text-slate-900" x-text="ecoule(sel)"></span></div>
-                                    <div class="flex items-center gap-3"><span class="w-40 shrink-0 text-right text-sm text-slate-500" x-text="sel.session.etat === 'terminee' ? 'Montant final' : 'Montant actuel'"></span><span class="flex-1 rounded border border-amber-100 bg-amber-50/70 px-3 py-1.5 font-mono text-sm text-slate-900 font-bold" x-text="montantActuel(sel)"></span></div>
-                                    <div class="flex items-center gap-3"><span class="w-40 shrink-0 text-right text-sm text-slate-500">Internet</span><span class="flex-1 rounded border border-amber-100 bg-amber-50/70 px-3 py-1.5 font-mono text-sm text-slate-900" x-text="internet(sel.internet)"></span></div>
+                                <div>
+                                    <div class="cm-info-row">
+                                        <span class="cm-info-label">Type</span>
+                                        <span class="cm-info-val" x-text="mode(sel.session.mode)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode === 'forfait'">
+                                        <span class="cm-info-label">Forfait</span>
+                                        <span class="cm-info-val" x-text="fmtAr(sel.session.forfait_total)"></span>
+                                    </div>
+                                    <div class="cm-info-row">
+                                        <span class="cm-info-label">Début</span>
+                                        <span class="cm-info-val" x-text="debutAffiche(sel)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode === 'forfait'">
+                                        <span class="cm-info-label">Temps restant</span>
+                                        <span class="cm-info-val font-bold text-amber-600 dark:text-amber-400" x-text="restant(sel)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode !== 'forfait'">
+                                        <span class="cm-info-label">Temps écoulé</span>
+                                        <span class="cm-info-val" x-text="ecoule(sel)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode === 'forfait'">
+                                        <span class="cm-info-label" x-text="sel.session.etat === 'terminee' ? 'Montant payé' : 'Montant forfait'"></span>
+                                        <span class="cm-info-val font-bold text-emerald-600 dark:text-emerald-400" x-text="fmtAr(sel.session.forfait_total)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode !== 'forfait'">
+                                        <span class="cm-info-label" x-text="sel.session.etat === 'terminee' ? 'Montant final' : 'Montant actuel'"></span>
+                                        <span class="cm-info-val font-bold text-emerald-600 dark:text-emerald-400" x-text="montantActuel(sel)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.pause?.libelle">
+                                        <span class="cm-info-label">Motif pause</span>
+                                        <span class="cm-info-val font-semibold" :class="sel.session.pause?.type === 'manuelle' ? 'text-violet-600' : 'text-amber-600'" x-text="sel.session.pause?.libelle"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.pause?.non_facture_s > 0">
+                                        <span class="cm-info-label">Temps non facturé</span>
+                                        <span class="cm-info-val font-semibold text-emerald-600" x-text="fmtDuree(sel.session.pause?.non_facture_s) + ' (coupure)'"></span>
+                                    </div>
+                                    <div class="cm-info-row">
+                                        <span class="cm-info-label">Internet</span>
+                                        <span class="cm-info-val" x-text="internet(sel.internet)"></span>
+                                    </div>
+                                    <div class="mt-2 text-right" x-show="sel.session.pause?.incident_id">
+                                        <a :href="'{{ url('/incidents') }}/' + sel.session.pause?.incident_id" class="text-xs font-semibold text-indigo-600 hover:underline">Voir l'incident associé →</a>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <template x-if="!sel.session">
+                                <div class="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-400 dark:border-slate-800 dark:bg-slate-800/40">
+                                    Aucune session active sur ce poste.
                                 </div>
                             </template>
                         </div>
 
-                        <div x-show="sel.session" class="flex min-h-[280px] flex-col border-t border-slate-100 p-6 lg:border-l lg:border-t-0">
-                            <h3 class="mb-2 text-sm font-semibold text-slate-700">Discussion avec le client</h3>
-                            <div x-ref="chatBox" class="flex-1 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
-                                <template x-for="m in chat" :key="m.id">
-                                    <div :class="m.sens === 'admin' ? 'text-right' : 'text-left'">
-                                        <span class="inline-block max-w-[85%] rounded-2xl px-3 py-1.5 text-sm" :class="m.sens === 'admin' ? 'bg-indigo-600 text-white' : 'bg-white text-slate-800 ring-1 ring-slate-200'" x-text="m.contenu"></span>
-                                        <div class="text-[10px] text-slate-400 mt-1" x-text="(m.sens === 'admin' ? 'Moi' : 'Client') + ' · ' + m.heure"></div>
-                                    </div>
-                                </template>
-                                <p x-show="chat.length === 0" x-cloak class="py-6 text-center text-xs text-slate-400">Aucun message.</p>
-                            </div>
-                            <p x-show="sel.etat === 'desactive'" x-cloak class="mt-2 text-center text-xs text-slate-400">Session terminée — conversation en lecture seule (effacée à la prochaine activation).</p>
-                            <form x-show="sel.etat !== 'desactive'" @submit.prevent="envoyerMessage()" class="mt-2 flex gap-2">
-                                <input x-model="texte" maxlength="500" :disabled="envoiChat" placeholder="Écrire au client..." class="flex-1 rounded-lg border-slate-300 text-sm">
-                                <button type="submit" :disabled="!texte.trim() || envoiChat" class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 flex items-center gap-1">
-                                    <span x-show="envoiChat" x-cloak class="animate-spin h-3 w-3 border-2 border-white border-t-transparent rounded-full"></span>
-                                    Envoyer
-                                </button>
-                            </form>
-                        </div>
-                    </div>
+                        {{-- Colonne Discussion Client --}}
+                        <div class="flex flex-col">
+                            <h3 class="mb-3 text-sm font-semibold text-slate-700 dark:text-slate-200 uppercase tracking-wider text-xs">Discussion avec le client</h3>
 
-                    <div class="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50 px-6 py-3">
-                        <template x-for="a in sel.actions" :key="a.cle">
-                            <button type="button" @click="demanderConfirm(sel.id, a.cle)" :disabled="enCours !== null" :class="classeBouton(a.couleur)" class="rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition disabled:opacity-50 flex items-center gap-2">
-                                <span x-show="enCours === a.cle" class="animate-spin h-3 w-3 border-2 border-white border-t-transparent rounded-full"></span>
-                                <span x-text="a.label"></span>
-                            </button>
-                        </template>
+                            <div class="flex flex-1 flex-col rounded-xl border border-slate-200 bg-slate-50 p-3 min-h-[300px] max-h-[360px] dark:border-slate-800 dark:bg-slate-800/40">
+                                <div x-ref="chatBox" class="flex-1 space-y-2 overflow-y-auto pr-1">
+                                    <template x-for="m in chat" :key="m.id">
+                                        <div :class="m.sens === 'admin' ? 'text-right' : 'text-left'">
+                                            <span class="inline-block max-w-[85%] rounded-2xl px-3 py-1.5 text-sm" :class="m.sens === 'admin' ? 'bg-indigo-600 text-white' : 'bg-white text-slate-800 ring-1 ring-slate-200 dark:bg-slate-700 dark:text-white dark:ring-slate-600'" x-text="m.contenu"></span>
+                                            <div class="text-[10px] text-slate-400 mt-0.5" x-text="(m.sens === 'admin' ? 'Moi' : 'Client') + ' · ' + m.heure"></div>
+                                        </div>
+                                    </template>
+                                    <div x-show="chat.length === 0" x-cloak class="flex h-full items-center justify-center py-10 text-center text-xs text-slate-400">
+                                        Aucun message.
+                                    </div>
+                                </div>
+
+                                {{-- État 1 : Poste hors ligne (injoignable) --}}
+                                <div x-show="sel.etat === 'hors_ligne'" x-cloak class="mt-2 rounded-lg bg-slate-200/60 p-2.5 text-center text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400 border border-slate-300 dark:border-slate-700">
+                                    Poste non présent — discussion indisponible.
+                                </div>
+
+                                {{-- État 2 : Session fermée / Poste désactivé --}}
+                                <div x-show="sel.etat === 'desactive'" x-cloak class="mt-2 text-center text-xs text-slate-400 border-t pt-2 dark:border-slate-700">
+                                    Session terminée — conversation en lecture seule (effacée à la prochaine activation).
+                                </div>
+
+                                {{-- État 3 : Poste en ligne et actif --}}
+                                <form x-show="sel.etat !== 'desactive' && sel.etat !== 'hors_ligne'" @submit.prevent="envoyerMessage()" class="mt-2 flex gap-2 border-t pt-2 dark:border-slate-700">
+                                    <input x-model="texte" maxlength="500" :disabled="envoiChat" placeholder="Écrire au client..." class="flex-1 rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white">
+                                    <button type="submit" :disabled="!texte.trim() || envoiChat" class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 flex items-center gap-1 cursor-pointer">
+                                        <span x-show="envoiChat" x-cloak class="animate-spin h-3 w-3 border-2 border-white border-t-transparent rounded-full"></span>
+                                        Envoyer
+                                    </button>
+                                </form>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </template>
         </section>
     </div>
 
-    <div x-show="menu.ouvert" x-cloak @click.stop :style="`left:${menu.x}px; top:${menu.y}px; z-index:9400`" class="fixed w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-2xl">
+    {{-- Menu contextuel clic droit --}}
+    <div x-show="menu.ouvert" x-cloak @click.stop :style="`left:${menu.x}px; top:${menu.y}px; z-index:9400`" class="fixed w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-2xl dark:border-slate-800 dark:bg-slate-800">
         <template x-for="a in (postes.find(p => p.id === menu.id)?.actions || [])" :key="a.cle">
-            <button type="button" @click="demanderConfirm(menu.id, a.cle)" class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50">
+            <button type="button" @click="demanderConfirm(menu.id, a.cle)" class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 dark:text-slate-200 dark:hover:bg-slate-700">
                 <span class="h-2 w-2 rounded-full" :class="{'bg-emerald-500': a.couleur==='vert', 'bg-rose-500': a.couleur==='rouge', 'bg-amber-500': a.couleur==='ambre', 'bg-violet-500': a.couleur==='violet', 'bg-sky-500': a.couleur==='bleu', 'bg-slate-500': a.couleur==='gris' }"></span>
                 <span x-text="a.label"></span>
             </button>
         </template>
     </div>
 
+    {{-- Modale Démarrer / Recharger --}}
     <div x-show="modal === 'demarrer' || modal === 'recharger'" x-cloak class="cm-overlay" style="z-index: 9300;">
         <div class="cm-backdrop" @click="modal = null"></div>
-        <div class="relative w-full max-w-3xl rounded-2xl bg-white shadow-2xl flex flex-col" style="max-width: 48rem;">
-            <div class="border-b border-slate-100 p-4">
-                <h2 class="text-lg font-bold" x-text="(modal === 'demarrer' ? 'Démarrer (Forfait)' : 'Recharger (Forfait)') + (sel ? ' — ' + sel.nom : '')"></h2>
-                <p class="text-xs text-slate-500 mt-1" x-text="'Tarif : ' + TARIF_MINUTE + ' Ar/min • Minimum : ' + TARIF_MIN + ' Ar'"></p>
+        <div class="relative w-full max-w-3xl rounded-2xl bg-white shadow-2xl flex flex-col dark:bg-slate-900" style="max-width: 48rem;">
+            <div class="border-b border-slate-100 p-4 dark:border-slate-800">
+                <h2 class="text-lg font-bold text-slate-900 dark:text-white" x-text="(modal === 'demarrer' ? 'Démarrer (Forfait)' : 'Recharger (Forfait)') + (sel ? ' — ' + sel.nom : '')"></h2>
+                <p class="text-xs text-slate-500 mt-1 dark:text-slate-400" x-text="'Tarif : ' + TARIF_MINUTE + ' Ar/min • Minimum : ' + TARIF_MIN + ' Ar'"></p>
             </div>
             <div class="p-4" style="display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 24px;">
-                <div class="border-r pr-4" style="min-width: 0;">
+                <div class="border-r pr-4 dark:border-slate-800" style="min-width: 0;">
                     <div class="flex justify-between items-center mb-2" style="gap: 8px;">
-                        <h3 class="font-semibold text-sm">Recharges rapides</h3>
+                        <h3 class="font-semibold text-sm text-slate-800 dark:text-slate-200">Recharges rapides</h3>
                         <button type="button" @click="newLigne.type = (newLigne.type === 'montant' ? 'duree' : 'montant'); erreurLigne = ''" class="cm-bascule">
                             ⇄ Basculer saisie (Montant/Durée)
                         </button>
                     </div>
-                    <div class="mb-4 bg-slate-50 p-2 rounded border">
+                    <div class="mb-4 bg-slate-50 p-2 rounded border dark:bg-slate-800/50 dark:border-slate-700">
                         <div class="flex gap-2 items-end">
                             <template x-if="newLigne.type === 'montant'">
                                 <div class="flex-1" style="min-width: 0;">
-                                    <label class="text-[10px] text-slate-500">Montant (Ar)</label>
-                                    <input type="number" x-model="newLigne.montant" @input="erreurLigne = ''" @keydown.enter.prevent="ajouterLigne()" class="w-full text-xs p-1 border-slate-300 rounded" :style="erreurLigne ? 'border-color:#dc2626' : ''">
+                                    <label class="text-[10px] text-slate-500 dark:text-slate-400">Montant (Ar)</label>
+                                    <input type="number" x-model="newLigne.montant" @input="erreurLigne = ''" @keydown.enter.prevent="ajouterLigne()" class="w-full text-xs p-1 border-slate-300 rounded dark:bg-slate-700 dark:border-slate-600 dark:text-white" :style="erreurLigne ? 'border-color:#dc2626' : ''">
                                 </div>
                             </template>
                             <template x-if="newLigne.type === 'duree'">
                                 <div class="flex-1 flex gap-1" style="min-width: 0;">
-                                    <div style="flex: 1; min-width: 0;"><label class="text-[10px] text-slate-500">H</label><input type="number" x-model="newLigne.h" @input="erreurLigne = ''" class="w-full text-xs p-1 border-slate-300 rounded" :style="erreurLigne ? 'border-color:#dc2626' : ''"></div>
-                                    <div style="flex: 1; min-width: 0;"><label class="text-[10px] text-slate-500">Min</label><input type="number" x-model="newLigne.m" @input="erreurLigne = ''" class="w-full text-xs p-1 border-slate-300 rounded" :style="erreurLigne ? 'border-color:#dc2626' : ''"></div>
+                                    <div style="flex: 1; min-width: 0;"><label class="text-[10px] text-slate-500 dark:text-slate-400">H</label><input type="number" x-model="newLigne.h" @input="erreurLigne = ''" class="w-full text-xs p-1 border-slate-300 rounded dark:bg-slate-700 dark:border-slate-600 dark:text-white" :style="erreurLigne ? 'border-color:#dc2626' : ''"></div>
+                                    <div style="flex: 1; min-width: 0;"><label class="text-[10px] text-slate-500 dark:text-slate-400">Min</label><input type="number" x-model="newLigne.m" @input="erreurLigne = ''" class="w-full text-xs p-1 border-slate-300 rounded dark:bg-slate-700 dark:border-slate-600 dark:text-white" :style="erreurLigne ? 'border-color:#dc2626' : ''"></div>
                                 </div>
                             </template>
-                            <button type="button" @click="ajouterLigne()" class="bg-slate-800 text-white px-3 py-1 rounded text-xs hover:bg-slate-700 h-[28px]">Ajouter</button>
+                            <button type="button" @click="ajouterLigne()" class="bg-slate-800 text-white px-3 py-1 rounded text-xs hover:bg-slate-700 h-[28px] cursor-pointer">Ajouter</button>
                         </div>
                         <p x-show="erreurLigne" x-cloak class="cm-err" x-text="erreurLigne"></p>
                     </div>
 
                     <div class="cm-table-wrap">
-                        <table class="cm-table">
+                        <table class="cm-table dark:text-slate-200">
                             <colgroup><col style="width: 27%;"><col style="width: 29%;"><col style="width: 44%;"></colgroup>
-                            <thead><tr><th>Durée</th><th>Montant</th><th>Actions</th></tr></thead>
+                            <thead><tr><th class="dark:bg-slate-800 dark:border-slate-700">Durée</th><th class="dark:bg-slate-800 dark:border-slate-700">Montant</th><th class="dark:bg-slate-800 dark:border-slate-700">Actions</th></tr></thead>
                             <tbody>
                                 <template x-for="(r, i) in lignesForfait" :key="i">
-                                    <tr @click="selectionnerLigne(r)" :class="ligneSelectionnee === r.montant ? 'bg-indigo-50 font-bold' : 'cursor-pointer hover:bg-slate-50'">
+                                    <tr @click="selectionnerLigne(r)" :class="ligneSelectionnee === r.montant ? 'bg-indigo-50 font-bold dark:bg-indigo-900/30' : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40'">
                                         <td x-text="r.duree + ' min'"></td>
                                         <td x-text="r.montant + ' Ar'"></td>
                                         <td>
-                                            <button type="button" @click.stop="demanderSupprimerLigne(i)" class="text-rose-600 hover:text-rose-800 text-xs flex items-center gap-1" style="color: #e11d48;"><svg class="w-3 h-3" style="width: 12px; height: 12px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg> Supprimer</button>
+                                            <button type="button" @click.stop="demanderSupprimerLigne(i)" class="text-rose-600 hover:text-rose-800 text-xs flex items-center gap-1 cursor-pointer" style="color: #e11d48;"><svg class="w-3 h-3" style="width: 12px; height: 12px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg> Supprimer</button>
                                         </td>
                                     </tr>
                                 </template>
@@ -511,24 +684,24 @@ function postesApp() {
                     </div>
                 </div>
                 <div style="min-width: 0;">
-                    <h3 class="font-semibold text-sm mb-2">Saisie manuelle</h3>
-                    <p x-show="modal === 'demarrer'" x-cloak class="text-[11px] text-slate-500 mb-3" x-text="'Minimum (1re activation) : ' + fmtAr(TARIF_MIN) + ' / ' + dureeMinimale() + ' min'"></p>
+                    <h3 class="font-semibold text-sm mb-2 text-slate-800 dark:text-slate-200">Saisie manuelle</h3>
+                    <p x-show="modal === 'demarrer'" x-cloak class="text-[11px] text-slate-500 mb-3 dark:text-slate-400" x-text="'Minimum (1re activation) : ' + fmtAr(TARIF_MIN) + ' / ' + dureeMinimale() + ' min'"></p>
                     <div class="mb-4">
-                        <label class="text-xs text-slate-500">Montant (Ar)</label>
-                        <input type="number" x-model="form.montantManuel" @input="calculerDepuisMontant" class="w-full rounded border-slate-300" style="box-sizing: border-box;">
+                        <label class="text-xs text-slate-500 dark:text-slate-400">Montant (Ar)</label>
+                        <input type="number" x-model="form.montantManuel" @input="calculerDepuisMontant" class="w-full rounded border-slate-300 dark:bg-slate-800 dark:border-slate-700 dark:text-white" style="box-sizing: border-box;">
                     </div>
                     <div>
-                        <label class="text-xs text-slate-500">Durée</label>
+                        <label class="text-xs text-slate-500 dark:text-slate-400">Durée</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" x-model="form.h" @input="calculerDepuisDuree" class="cm-num rounded border-slate-300" placeholder="0"> <span class="text-sm text-slate-600">h</span>
-                            <input type="number" min="0" x-model="form.m" @input="calculerDepuisDuree" class="cm-num rounded border-slate-300" placeholder="0"> <span class="text-sm text-slate-600">min</span>
+                            <input type="number" min="0" x-model="form.h" @input="calculerDepuisDuree" class="cm-num rounded border-slate-300 dark:bg-slate-800 dark:border-slate-700 dark:text-white" placeholder="0"> <span class="text-sm text-slate-600 dark:text-slate-300">h</span>
+                            <input type="number" min="0" x-model="form.m" @input="calculerDepuisDuree" class="cm-num rounded border-slate-300 dark:bg-slate-800 dark:border-slate-700 dark:text-white" placeholder="0"> <span class="text-sm text-slate-600 dark:text-slate-300">min</span>
                         </div>
                     </div>
                 </div>
             </div>
-            <div class="flex justify-end gap-2 rounded-b-2xl bg-slate-50 p-4 border-t">
-                <button type="button" @click="modal = null" class="rounded-lg border bg-white px-4 py-2 text-sm">Annuler</button>
-                <button type="button" @click="validerModal()" :disabled="enCours !== null" class="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 flex items-center gap-1">
+            <div class="flex justify-end gap-2 rounded-b-2xl bg-slate-50 p-4 border-t dark:bg-slate-800 dark:border-slate-700">
+                <button type="button" @click="modal = null" class="rounded-lg border bg-white px-4 py-2 text-sm dark:bg-slate-700 dark:border-slate-600 dark:text-white cursor-pointer">Annuler</button>
+                <button type="button" @click="validerModal()" :disabled="enCours !== null" class="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 flex items-center gap-1 cursor-pointer">
                     <span x-show="enCours === 'demarrer' || enCours === 'recharger'" class="animate-spin h-3 w-3 border-2 border-white border-t-transparent rounded-full"></span>
                     <span x-text="modal === 'demarrer' ? 'Démarrer' : 'Recharger'"></span>
                 </button>
@@ -536,14 +709,15 @@ function postesApp() {
         </div>
     </div>
 
+    {{-- Boîte de dialogue de confirmation --}}
     <div x-show="confirm.ouvert" x-cloak class="cm-overlay" style="z-index: 9600;">
         <div class="cm-backdrop" @click="confirm.ouvert = false"></div>
         <div class="cm-confirm">
             <h3 x-text="confirm.titre"></h3>
             <p x-text="confirm.texte"></p>
             <div style="display: flex; justify-content: center; gap: 12px;">
-                <button type="button" @click="confirm.ouvert = false" class="rounded-lg border bg-white px-4 py-2 text-xs font-medium hover:bg-slate-50">Annuler</button>
-                <button type="button" @click="confirm.callback ? confirm.callback() : confirmerAction()" class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 flex items-center gap-1">
+                <button type="button" @click="confirm.ouvert = false" class="rounded-lg border bg-white px-4 py-2 text-xs font-medium hover:bg-slate-50 dark:bg-slate-700 dark:border-slate-600 dark:text-white cursor-pointer">Annuler</button>
+                <button type="button" @click="confirm.callback ? confirm.callback() : confirmerAction()" class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 flex items-center gap-1 cursor-pointer">
                     <span x-show="enCours === confirm.action" class="animate-spin h-3 w-3 border-2 border-white border-t-transparent rounded-full"></span>
                     Confirmer
                 </button>
@@ -551,6 +725,7 @@ function postesApp() {
         </div>
     </div>
 
+    {{-- Notification Toast --}}
     <div x-show="notif" x-cloak x-transition class="fixed bottom-6 right-6 max-w-md rounded-xl px-4 py-3 text-sm font-medium text-white shadow-lg" style="z-index: 9700;" :class="notif?.ok ? 'bg-emerald-600' : 'bg-rose-600'" x-text="notif?.msg"></div>
 </div>
 @endsection

@@ -17,11 +17,15 @@ return new class extends Migration
         'annule',
     ];
 
+    private function estMysql(): bool
+    {
+        return in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
+    }
+
     public function up(): void
     {
         // Sécurité : la colonne etat est aujourd'hui un VARCHAR libre.
-        // Si une valeur hors liste existe, la conversion en ENUM la
-        // transformerait en '' (ou échouerait en mode strict) : on s'arrête.
+        // Si une valeur hors liste existe, on s'arrête.
         $inconnus = DB::table('vouchers')
             ->whereNotIn('etat', self::ETATS)
             ->distinct()
@@ -50,19 +54,24 @@ return new class extends Migration
             $table->index(['type_voucher', 'etat'], 'vouchers_type_etat_index');
         });
 
-        // 2) VARCHAR → ENUM élargi (les lignes existantes sont conservées)
-        $liste = "'" . implode("','", self::ETATS) . "'";
-        DB::statement(
-            "ALTER TABLE `vouchers` MODIFY `etat` ENUM({$liste}) NOT NULL DEFAULT 'disponible'"
-        );
+        // 2) VARCHAR → ENUM élargi : MySQL/MariaDB uniquement.
+        //    Sur SQLite, un enum devient une contrainte CHECK impossible à élargir ensuite :
+        //    la colonne reste une chaîne, les valeurs sont validées par l'application.
+        if ($this->estMysql()) {
+            $liste = "'" . implode("','", self::ETATS) . "'";
+            DB::statement(
+                "ALTER TABLE `vouchers` MODIFY `etat` ENUM({$liste}) NOT NULL DEFAULT 'disponible'"
+            );
+        }
     }
 
     public function down(): void
     {
-        // Retour au VARCHAR d'origine (avant de retirer les colonnes)
-        DB::statement(
-            "ALTER TABLE `vouchers` MODIFY `etat` VARCHAR(255) NOT NULL DEFAULT 'disponible'"
-        );
+        if ($this->estMysql()) {
+            DB::statement(
+                "ALTER TABLE `vouchers` MODIFY `etat` VARCHAR(255) NOT NULL DEFAULT 'disponible'"
+            );
+        }
 
         Schema::table('vouchers', function (Blueprint $table) {
             $table->dropIndex('vouchers_type_etat_index');

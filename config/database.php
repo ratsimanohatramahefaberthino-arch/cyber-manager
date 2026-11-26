@@ -7,41 +7,46 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Default Database Connection Name
+    | Connexion par défaut
     |--------------------------------------------------------------------------
-    |
-    | Here you may specify which of the database connections below you wish
-    | to use as your default connection for database operations. This is
-    | the connection which will be utilized unless another connection
-    | is explicitly specified when you execute a query / statement.
-    |
+    | Production : sqlite (aucun service, aucun port). Développement : surcharge via .env.
     */
 
     'default' => env('DB_CONNECTION', 'sqlite'),
 
     /*
     |--------------------------------------------------------------------------
-    | Database Connections
+    | Connexions
     |--------------------------------------------------------------------------
-    |
-    | Below are all of the database connections defined for your application.
-    | An example configuration is provided for each database system which
-    | is supported by Laravel. You're free to add / remove connections.
-    |
     */
 
     'connections' => [
 
+        /*
+         * SQLite de production (cybercafé : coupures de courant brutales).
+         *
+         *  - journal_mode WAL      : les lecteurs ne bloquent plus l'écrivain, reprise propre après coupure.
+         *  - synchronous FULL      : durabilité maximale (on préfère la sécurité des données à la vitesse).
+         *  - busy_timeout          : attendre un verrou (ms) au lieu d'échouer immédiatement.
+         *  - transaction_mode      : IMMEDIATE sérialise les écrivains. SQLite ignore lockForUpdate() :
+         *                            c'est ce mode qui protège les « lecture puis écriture » de
+         *                            PosteSessionService (expiration, clôture, déduction de coupure).
+         *  - foreign_keys          : activé (ATTENTION : les FK ajoutées via Schema::table() ne sont pas
+         *                            créées par SQLite, voir l'audit de l'étape 1.0).
+         *
+         * Chemin de la base : DB_SQLITE_DATABASE si défini (tests), sinon DB_DATABASE (production,
+         * ex. C:\ProgramData\CyberManager\data\cyber.sqlite), sinon database/database.sqlite.
+         */
         'sqlite' => [
             'driver' => 'sqlite',
             'url' => env('DB_URL'),
-            'database' => env('DB_DATABASE', database_path('database.sqlite')),
+            'database' => env('DB_SQLITE_DATABASE', env('DB_DATABASE', database_path('database.sqlite'))),
             'prefix' => '',
             'foreign_key_constraints' => env('DB_FOREIGN_KEYS', true),
-            'busy_timeout' => null,
-            'journal_mode' => null,
-            'synchronous' => null,
-            'transaction_mode' => 'DEFERRED',
+            'busy_timeout' => (int) env('DB_BUSY_TIMEOUT', 8000),
+            'journal_mode' => env('DB_JOURNAL_MODE', 'WAL'),
+            'synchronous' => env('DB_SYNCHRONOUS', 'FULL'),
+            'transaction_mode' => env('DB_TRANSACTION_MODE', 'IMMEDIATE'),
         ],
 
         'mysql' => [
@@ -118,13 +123,8 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Migration Repository Table
+    | Table des migrations
     |--------------------------------------------------------------------------
-    |
-    | This table keeps track of all the migrations that have already run for
-    | your application. Using this information, we can determine which of
-    | the migrations on disk haven't actually been run on the database.
-    |
     */
 
     'migrations' => [
@@ -134,13 +134,8 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Redis Databases
+    | Redis (non utilisé par Cyber Manager, conservé pour compatibilité)
     |--------------------------------------------------------------------------
-    |
-    | Redis is an open source, fast, and advanced key-value store that also
-    | provides a richer body of commands than a typical key-value system
-    | such as Memcached. You may define your connection settings here.
-    |
     */
 
     'redis' => [

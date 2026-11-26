@@ -77,7 +77,10 @@ class MikroTikService
     public function testConnection(): array
     {
         $identity = $this->query('/system/identity/print');
-        $resource = $this->query('/system/resource/print');
+        $resource = [];
+        try {
+            $resource = $this->query('/system/resource/print');
+        } catch (\Throwable) {}
 
         return [
             'identity'   => $identity[0]['name']       ?? null,
@@ -143,6 +146,18 @@ class MikroTikService
     public function listHotspotActive(): array { return $this->query('/ip/hotspot/active/print'); }
     public function listHotspotProfiles(): array { return $this->query('/ip/hotspot/user/profile/print'); }
     public function listHotspotServers(): array { return $this->query('/ip/hotspot/print'); }
+
+    public function listWirelessRegistrationTable(): array
+    {
+        try { return $this->query('/interface/wireless/registration-table/print'); }
+        catch (\Throwable) { return []; }
+    }
+
+    public function listWirelessInterfaces(): array
+    {
+        try { return $this->query('/interface/wireless/print'); }
+        catch (\Throwable) { return []; }
+    }
 
     public function createHotspotUser(string $username, string $password, ?string $profile = null, ?string $comment = null, ?string $limitUptime = null, ?string $server = null, ?string $limitBytesTotal = null): void
     {
@@ -268,7 +283,7 @@ class MikroTikService
     }
 
     // -----------------------------------------------------------------
-    // MÉTHODES RÉSEAU (Combinaison Google AI Studio + Base de données)
+    // MÉTHODES RÉSEAU (100% PHP Natif, sans dépendre de l'extension sockets)
     // -----------------------------------------------------------------
 
     public function detecterIpLocaleVersRouteur(): ?string
@@ -276,17 +291,47 @@ class MikroTikService
         $hoteRouteur = $this->config['host'] ?? null;
         if (!$hoteRouteur) return null;
 
-        $sock = @socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
-        if ($sock) {
-            if (@socket_connect($sock, $hoteRouteur, (int) ($this->config['port'] ?? 8728))) {
-                @socket_getsockname($sock, $ipLocale);
+        $port = (int) ($this->config['port'] ?? 8728);
+
+        // 1. Tente par flux natif UDP (standard PHP sans extension optionnelle)
+        try {
+            $sock = @stream_socket_client("udp://{$hoteRouteur}:{$port}", $errno, $errstr, 1);
+            if ($sock) {
+                $nom = (string) @stream_socket_get_name($sock, false);
+                @fclose($sock);
+                $ip = explode(':', $nom)[0] ?? '';
+                if (!empty($ip) && $ip !== '0.0.0.0' && !str_starts_with($ip, '127.') && !str_starts_with($ip, '169.254.')) {
+                    return $ip;
+                }
+            }
+        } catch (\Throwable) {}
+
+        // 2. Tente par socket_create si l'extension php_sockets est activée
+        if (function_exists('socket_create')) {
+            $sock = @socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
+            if ($sock) {
+                if (@socket_connect($sock, $hoteRouteur, $port)) {
+                    @socket_getsockname($sock, $ipLocale);
+                    @socket_close($sock);
+                    if (!empty($ipLocale) && $ipLocale !== '0.0.0.0' && !str_starts_with($ipLocale, '127.') && !str_starts_with($ipLocale, '169.254.')) {
+                        return $ipLocale;
+                    }
+                }
                 @socket_close($sock);
-                if (!empty($ipLocale) && $ipLocale !== '0.0.0.0' && !str_starts_with($ipLocale, '127.') && !str_starts_with($ipLocale, '169.254.')) {
+            }
+        }
+
+        // 3. Repli : trouve l'adresse IPv4 locale du même sous-réseau
+        $partiesRouteur = explode('.', $hoteRouteur);
+        if (count($partiesRouteur) === 4) {
+            $prefixe3 = "{$partiesRouteur[0]}.{$partiesRouteur[1]}.{$partiesRouteur[2]}.";
+            foreach (ReseauService::toutes() as $ipLocale) {
+                if (str_starts_with($ipLocale, $prefixe3)) {
                     return $ipLocale;
                 }
             }
-            @socket_close($sock);
         }
+
         return null;
     }
 
@@ -405,8 +450,7 @@ class MikroTikService
         } catch (\Throwable) {}
     }
 
-
-        // -----------------------------------------------------------------
+    // -----------------------------------------------------------------
     // Accès Internet d'un poste SANS identifiant (ip-binding par adresse MAC)
     // -----------------------------------------------------------------
 
@@ -491,7 +535,7 @@ class MikroTikService
         return null;
     }
 
-        /**
+    /**
      * Ajoute une règle DNS statique sur le routeur pour associer le nom du portail
      * à l'adresse IP du serveur.
      */
@@ -511,7 +555,7 @@ class MikroTikService
         }
     }
 
-        /** Vide le cache DNS du routeur, sans toucher au HotSpot (les clients restent connectés). */
+    /** Vide le cache DNS du routeur, sans toucher au HotSpot (les clients restent connectés). */
     public function viderCacheDns(): void
     {
         try {

@@ -9,7 +9,9 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('tarifs', function (Blueprint $table) {
-            $table->string('nom')->after('id');
+            // nullable : SQLite refuse d'ajouter une colonne NOT NULL sans valeur par défaut.
+            // (Cette colonne est de toute façon supprimée par 2026_10_07_100000.)
+            $table->string('nom')->nullable()->after('id');
             $table->unsignedInteger('montant_par_minute')->default(20);
             $table->unsignedInteger('montant_minimum')->default(300);
             $table->boolean('actif')->default(true);
