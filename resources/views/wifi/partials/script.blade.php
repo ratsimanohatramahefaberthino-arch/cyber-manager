@@ -9,7 +9,7 @@
     const pad    = (n) => String(n).padStart(2, '0');
     const toast  = (m) => window.dispatchEvent(new CustomEvent('toast', { detail: m }));
 
-    const COLONNES_DEFAUT = { c0: 40, c1: 75, c2: 150, c3: 90, c4: 75, c5: 100, c6: 100, c7: 110, c8: 120, c9: 110 };
+    const COLONNES_DEFAUT = { c0: 45, c1: 85, c2: 160, c3: 95, c4: 85, c5: 110, c6: 110, c7: 120, c8: 130, c9: 115 };
 
     function chargerColonnes() {
         try {
@@ -20,8 +20,7 @@
         }
     }
 
-    // Met à jour `cible` en place avec `src` : seules les valeurs qui changent déclenchent
-    // un rendu Alpine (pas de reconstruction du tableau à chaque poll).
+    // Met à jour `cible` en place avec `src` : seules les valeurs modifiées déclenchent un rendu Alpine
     function fusionProfonde(cible, src) {
         for (const k of Object.keys(src)) {
             const v = src[k];
@@ -36,10 +35,10 @@
 
     window.wifiPage = function (cfg) {
 
-        // ── État NON réactif (hors proxy Alpine : aucun rendu déclenché par ces écritures) ──
-        const echantillons   = new Map();   // id ligne → derniers relevés de volume
-        const debutSonnerie  = new Map();   // "id|fin" → timestamp de début de sonnerie
-        const notifiees      = new Set();   // "id|fin" déjà notifiées
+        // ── État NON réactif (hors proxy Alpine : aucun rendu superflu) ──
+        const echantillons   = new Map();
+        const debutSonnerie  = new Map();
+        const notifiees      = new Set();
         let ctxAudio = null, oscillateurs = [];
         let timerTick = null, timerPoll = null, timerTitre = null, timerTest = null;
         let pollEnCours = false, pollCtl = null, dernierBip = 0;
@@ -54,16 +53,17 @@
             sync: { ok: true, at: null, erreur: null },
             erreurReseau: false,
             derniereSync: '',
+            rafraichissementEnCours: false,
             notifSupportee: typeof Notification !== 'undefined',
             notifAutorisee: (typeof Notification !== 'undefined') && Notification.permission === 'granted',
 
-            // Horloge alignée sur celle du serveur (évite les écarts si le PC de caisse est mal réglé)
+            // Horloge alignée sur celle du serveur
             decalage: cfg.serveurMs ? cfg.serveurMs - Date.now() : 0,
             now: Date.now() + (cfg.serveurMs ? cfg.serveurMs - Date.now() : 0),
 
             filtreEtat: '', recherche: '', cleTri: 'date_debut', sensTri: 'desc', selected: [],
             debitTotal: 0,
-            seq: 0,                       // incrémenté à chaque action : invalide les réponses de poll en vol
+            seq: 0,
             actionEnCours: false,
 
             // Alarme
@@ -136,7 +136,6 @@
                 document.addEventListener('visibilitychange', this._surVisibilite);
             },
 
-            // Appelé automatiquement par Alpine quand le composant est retiré du DOM.
             destroy() {
                 clearInterval(timerTick);
                 clearTimeout(timerPoll);
@@ -153,7 +152,7 @@
                 this.verifierAlarmes();
             },
 
-            // ───────────────────── Polling (jamais de requêtes empilées) ─────────────────────
+            // ───────────────────── Polling & Actualisation ─────────────────────
             planifierPoll() {
                 clearTimeout(timerPoll);
                 timerPoll = setTimeout(async () => {
@@ -163,10 +162,15 @@
             },
 
             async rafraichir(manuel = false) {
-                if (pollEnCours) return;
+                if (pollEnCours && !manuel) return;
                 pollEnCours = true;
 
+                if (manuel) {
+                    this.rafraichissementEnCours = true;
+                }
+
                 const seq = this.seq;
+                if (pollCtl) pollCtl.abort();
                 pollCtl = new AbortController();
                 const garde = setTimeout(() => pollCtl.abort(), 8000);
 
@@ -176,18 +180,24 @@
                     const d = await r.json();
 
                     this.erreurReseau = false;
-                    if (seq !== this.seq) return;     // une action a eu lieu entre-temps : réponse périmée, on l'ignore
+                    if (seq !== this.seq) return;
                     this.appliquer(d);
                     if (manuel) toast('Tableau actualisé.');
                 } catch (e) {
-                    this.erreurReseau = true;
+                    if (e.name !== 'AbortError') {
+                        this.erreurReseau = true;
+                    }
                 } finally {
                     clearTimeout(garde);
                     pollEnCours = false;
+                    if (manuel) {
+                        setTimeout(() => {
+                            this.rafraichissementEnCours = false;
+                        }, 400);
+                    }
                 }
             },
 
-            // Applique une réponse serveur (poll OU action) à l'écran.
             appliquer(d) {
                 if (d.serveur_ms) this.decalage = d.serveur_ms - Date.now();
                 this.now = Date.now() + this.decalage;
@@ -205,7 +215,6 @@
                 const resultat = nouvelles.map(n => {
                     const old = parId.get(n.id);
                     if (!old) return n;
-                    // On ne piétine jamais une remarque en cours de frappe.
                     const src = old._focusRemarque ? { ...n, remarque: old.remarque } : n;
                     fusionProfonde(old, src);
                     return old;
@@ -220,7 +229,6 @@
                 if (this.selected.some(id => !ids.has(id))) this.selected = this.selected.filter(id => ids.has(id));
             },
 
-            // Débit calculé UNE fois par poll (et non dans le rendu) sur une fenêtre glissante.
             calculerDebits(lignes) {
                 const t = Date.now();
                 const presents = new Set();
@@ -273,7 +281,6 @@
                 });
             },
 
-            // Appel API commun : JSON, CSRF, erreurs normalisées.
             async api(url, { method = 'POST', body = null } = {}) {
                 const r = await window.cmFetch(url, {
                     method,
@@ -285,20 +292,7 @@
                 return { ok: r.ok && d.ok !== false, status: r.status, d };
             },
 
-            // ═════════════════════════════════════════════════════════════
-            //  MACHINE À ÉTATS DE L'ALARME
-            //
-            //   aucune ─(poser)→ decompte ─(temps écoulé)→ SONNE
-            //   SONNE ─(« Arrêter l'alarme »)→ silencieuse   (son coupé, fenêtre fermée,
-            //                                                 la barre reste, on peut prolonger)
-            //   SONNE / silencieuse ─(prolonger)→ decompte
-            //   decompte ─(appareil hors ligne)→ pause  (le chrono est gelé)
-            //
-            //  L'état est CALCULÉ à partir des données de la ligne : la fenêtre n'est qu'un
-            //  affichage de cet état, elle ne peut donc plus se désynchroniser.
-            // ═════════════════════════════════════════════════════════════
-
-            // Secondes avant la sonnerie (négatif = dépassement), null si pas d'alarme.
+            // ───────────────────── Machine à états Alarme ─────────────────────
             restantAlarme(l) {
                 const a = l.alarme;
                 if (!a.active) return null;
@@ -337,7 +331,6 @@
                 return Math.floor((this.depassementSecondes(l) / 60) * l.tarif.montant_par_minute);
             },
 
-            // Progression = 1 - restant / durée totale du cycle en cours.
             progressionAlarme(l) {
                 const total = l.alarme.total_secondes || ((l.alarme.minutes || 0) * 60);
                 if (!total) return 0;
@@ -352,7 +345,6 @@
                 return 'bg-amber-500';
             },
 
-            // Appelé chaque seconde : notifications, titre, son.
             verifierAlarmes() {
                 const sonnantes = this.fenetresAlarme;
                 const cles = new Set();
@@ -396,8 +388,6 @@
                 }
             },
 
-            // « Arrêter l'alarme » : mise à jour immédiate (le son et la fenêtre s'arrêtent à l'instant),
-            // puis confirmation serveur ; en cas d'échec on annule et on prévient.
             async acquitter(l) {
                 if (!l) return;
                 this.seq++;
@@ -415,7 +405,6 @@
                 }
             },
 
-            // Prolongation en un clic depuis la fenêtre d'alerte.
             async prolongerRapide(l, p) {
                 if (!l || this.actionEnCours) return;
                 this.actionEnCours = true;
@@ -426,7 +415,7 @@
                     });
                     if (!ok) { toast(d.message || 'Erreur.'); return; }
                     toast(d.message);
-                    this.appliquer(d);          // l'alarme repasse en « décompte » : la fenêtre disparaît d'elle-même
+                    this.appliquer(d);
                 } catch (e) {
                     toast('Erreur réseau.');
                 } finally {
@@ -434,7 +423,7 @@
                 }
             },
 
-            // ───────────────────── Son ─────────────────────
+            // ───────────────────── Gestion Audio ─────────────────────
             gererSon(sonnantes) {
                 const dureeMax = entier(this.alarme.duree_secondes);
                 const maintenant = Date.now();
@@ -449,7 +438,7 @@
                     return;
                 }
 
-                if (this.testEnCours) this.arreterSon();     // l'alarme réelle est prioritaire sur un test
+                if (this.testEnCours) this.arreterSon();
                 const vol = this.alarme.volume ?? 70;
 
                 if (this.alarme.son_url) {
@@ -480,11 +469,17 @@
             arreterSon() {
                 try {
                     const a = this.$refs.audio;
-                    if (a) { a.pause(); a.loop = false; a.currentTime = 0; }
+                    if (a) {
+                        a.pause();
+                        a.loop = false;
+                        a.currentTime = 0;
+                        a.onended = null;
+                    }
                     oscillateurs.forEach(o => { try { o.stop(); } catch (e) {} });
                 } catch (e) {}
                 oscillateurs = [];
                 clearTimeout(timerTest);
+                timerTest = null;
                 this.testEnCours = false;
                 this.testId = null;
                 this.sonAlarme = false;
@@ -525,7 +520,10 @@
             },
 
             testerSon(idOuUrl) {
-                if (this.testEnCours && this.testId === idOuUrl) { this.arreterSon(); return; }
+                if (this.testEnCours && this.testId === idOuUrl) {
+                    this.arreterSon();
+                    return;
+                }
                 this.arreterSon();
                 this.testEnCours = true;
                 this.testId = idOuUrl;
@@ -536,13 +534,21 @@
                     source = this.reglages.form.sonUrl || this.reglages.form.sonId || 'bip-classique';
                 }
 
-                if (typeof source === 'string' && source.startsWith('/')) this.lireFichier(source, vol, false);
-                else this.bip(source, vol);
-
-                timerTest = setTimeout(() => this.arreterSon(), 6000);
+                if (typeof source === 'string' && source.startsWith('/')) {
+                    // Lecture intégrale sans coupure artificielle
+                    this.lireFichier(source, vol, false);
+                    const a = this.$refs.audio;
+                    if (a) {
+                        a.onended = () => {
+                            this.arreterSon();
+                        };
+                    }
+                } else {
+                    this.bip(source, vol);
+                    timerTest = setTimeout(() => this.arreterSon(), 2500);
+                }
             },
 
-            // Les navigateurs bloquent le son tant que l'utilisateur n'a pas interagi avec la page.
             debloquerAudio() {
                 this.contexte();
                 const a = this.$refs.audio;
@@ -578,7 +584,6 @@
                 this.majApercu();
             },
 
-            // Même règle que le serveur : minimum, puis arrondi.
             montantNet(brut, t) {
                 if (t.montant_minimum > 0 && brut < t.montant_minimum) brut = t.montant_minimum;
                 if (t.arrondi_actif && t.unite_arrondi > 0) {
@@ -713,7 +718,7 @@
                     if (!ok) { M.erreur = d.message || 'Erreur.'; return; }
                     toast(d.message);
                     M.ouvert = false;
-                    this.appliquer(d);          // → état « décompte » : la barre repart, plus aucune fenêtre
+                    this.appliquer(d);
                 } catch (e) {
                     M.erreur = 'Erreur réseau.';
                 } finally {
@@ -721,7 +726,7 @@
                 }
             },
 
-            // ───────────────────── Confirmations (arrêt, reprise, suppression) ─────────────────────
+            // ───────────────────── Confirmations ─────────────────────
             ouvrirConfirmation(opts) {
                 this.confirmation = {
                     ouvert: true, enCours: false,
@@ -740,7 +745,6 @@
                 catch (e) { toast('Erreur réseau.'); }
                 finally {
                     courante.enCours = false;
-                    // Si l'action a ouvert une NOUVELLE confirmation (ex. suppression forcée), on la laisse ouverte.
                     if (this.confirmation === courante) courante.ouvert = false;
                 }
             },
@@ -840,7 +844,7 @@
             async sauverRemarque(l) {
                 l._focusRemarque = false;
                 const val = (l.remarque || '').trim();
-                if ((l._remarqueAvant ?? '').trim() === val) return;     // rien n'a changé : pas de requête
+                if ((l._remarqueAvant ?? '').trim() === val) return;
 
                 try {
                     const { ok, d } = await this.api(`${cfg.urlSession}/${l.id}/remarque`, { body: { remarque: val || null } });
@@ -882,7 +886,6 @@
                     };
                     this.reglages.sonsUploades = d.sons_uploades ?? [];
 
-                    // Réglages réellement utilisés pour la sonnerie
                     this.alarme.enabled = !!d.enabled;
                     this.alarme.volume = volume;
                     this.alarme.duree_secondes = dureeSec;
@@ -903,7 +906,7 @@
             fermerReglages() {
                 this.reglages.ouvert = false;
                 this.arreterSon();
-                this.chargerReglages();      // abandonne les modifications non enregistrées
+                this.chargerReglages();
             },
 
             basculerActivation() { this.reglages.form.enabled = !this.reglages.form.enabled; },
@@ -932,7 +935,6 @@
                     });
                     if (!r1.ok) { toast(r1.d.message || 'Erreur serveur (réglages).'); return; }
 
-                    // Son : fichier uploadé, ou son intégré (bip classique, carillon, urgent)
                     const nomSon = F.sonFichier || F.sonId || 'bip-classique';
                     const r2 = await this.api(cfg.urlChoisirSon, { body: { nom: nomSon } });
                     if (!r2.ok) { toast(r2.d.message || 'Son non enregistré.'); return; }
@@ -1046,7 +1048,6 @@
                 return (o / 1073741824).toFixed(2) + ' Go';
             },
 
-            // Entrée en octets par seconde (l'ancienne version mélangeait Mbit/s et Mo/s).
             formatDebit(octetsParSec) {
                 const v = Number(octetsParSec) || 0;
                 if (v < 1) return '0 Ko/s';
@@ -1181,7 +1182,7 @@
                 return safe.replace(new RegExp(`(${t})`, 'gi'), '<mark class="rounded-sm bg-yellow-200 px-0.5 text-slate-900">$1</mark>');
             },
 
-            // ───────────────────── Redimensionnement des colonnes (conservé) ─────────────────────
+            // ───────────────────── Redimensionnement ─────────────────────
             startResize(e, colKey) {
                 this.resizing = { key: colKey, startX: e.pageX, startW: this.colWidths[colKey] };
 

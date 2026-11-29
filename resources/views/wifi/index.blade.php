@@ -39,14 +39,15 @@
             <button type="button" @click="ouvrirReglages()"
                     :title="'Réglages de l\'alarme — ' + (alarme.enabled ? 'son activé' : 'son désactivé')"
                     :class="alarme.enabled ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-rose-300 bg-rose-50 text-rose-800'"
-                    class="inline-flex h-11 items-center gap-2 rounded-lg border px-4 text-base font-medium shadow-sm hover:bg-white">
+                    class="inline-flex h-11 items-center gap-2 rounded-lg border px-4 text-base font-medium shadow-sm hover:bg-white transition">
                 <x-icone nom="bell" class="h-5 w-5" />
                 <span>Réglages de l'alarme</span>
                 <span class="ml-1 h-2.5 w-2.5 rounded-full" :class="alarme.enabled ? 'bg-emerald-500' : 'bg-rose-500'"></span>
             </button>
-            <button type="button" @click="rafraichir(true)"
-                    class="inline-flex h-11 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-base font-medium text-slate-700 shadow-sm hover:bg-slate-50">
-                <x-icone nom="refresh" class="h-5 w-5" /> Actualiser
+            <button type="button" @click="rafraichir(true)" :disabled="rafraichissementEnCours"
+                    class="inline-flex h-11 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-base font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-60 transition">
+                <x-icone nom="refresh" class="h-5 w-5 transition-transform" :class="rafraichissementEnCours ? 'animate-spin text-slate-900' : ''" />
+                <span x-text="rafraichissementEnCours ? 'Actualisation…' : 'Actualiser'"></span>
             </button>
         </div>
     </div>
@@ -143,24 +144,34 @@
                     @endfor
                 </colgroup>
                 <thead class="sticky top-0 z-[5] bg-slate-800 text-left text-xs font-semibold uppercase tracking-wide text-white">
-                    <tr>
-                        <th class="relative px-2 py-2.5 text-center">
+                    <tr class="divide-x divide-slate-700">
+                        <th class="relative px-2 py-2.5 text-center select-none">
                             <input type="checkbox" :checked="tousSelectionnes" @change="basculerTous()"
                                    aria-label="Tout sélectionner" class="h-4 w-4 rounded border-slate-400 text-slate-900">
-                            <div class="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-slate-500" @mousedown.prevent="startResize($event, 'c0')"></div>
+                            {{-- Poignée visuelle de redimensionnement --}}
+                            <div class="group absolute right-0 top-0 h-full w-2.5 cursor-col-resize flex items-center justify-center hover:bg-sky-500/30 transition-colors"
+                                 title="Glisser pour ajuster la largeur"
+                                 @mousedown.prevent="startResize($event, 'c0')">
+                                <span class="h-4 w-0.5 bg-slate-500 group-hover:bg-sky-400 rounded-full"></span>
+                            </div>
                         </th>
                         @foreach($colonnes as [$cle, $libelle, $align, $tri])
-                            <th class="relative px-2 py-2.5 {{ $align }}">
+                            <th class="relative px-3 py-2.5 {{ $align }} select-none">
                                 @if($tri)
-                                    <button type="button" @click="trier('{{ $tri }}')" class="inline-flex items-center gap-1 hover:text-white/80">
-                                        {{ $libelle }}
+                                    <button type="button" @click="trier('{{ $tri }}')" class="inline-flex items-center gap-1 hover:text-white/80 focus:outline-none">
+                                        <span>{{ $libelle }}</span>
                                         <span class="text-white/50" x-show="cleTri !== '{{ $tri }}'">↕</span>
                                         <span x-show="cleTri === '{{ $tri }}'" x-text="sensTri === 'asc' ? '↑' : '↓'"></span>
                                     </button>
                                 @else
-                                    {{ $libelle }}
+                                    <span>{{ $libelle }}</span>
                                 @endif
-                                <div class="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-slate-500" @mousedown.prevent="startResize($event, '{{ $cle }}')"></div>
+                                {{-- Poignée visuelle de redimensionnement --}}
+                                <div class="group absolute right-0 top-0 h-full w-2.5 cursor-col-resize flex items-center justify-center hover:bg-sky-500/30 transition-colors"
+                                     title="Glisser pour ajuster la largeur"
+                                     @mousedown.prevent="startResize($event, '{{ $cle }}')">
+                                    <span class="h-4 w-0.5 bg-slate-500 group-hover:bg-sky-400 rounded-full"></span>
+                                </div>
                             </th>
                         @endforeach
                     </tr>
@@ -309,7 +320,7 @@
                                     </button>
                                 </template>
 
-                                {{-- État 3 : acquittée / silencieuse (jamais "Poser") --}}
+                                {{-- État 3 : acquittée / silencieuse --}}
                                 <template x-if="etatAlarme(l) === 'silencieuse'">
                                     <div class="space-y-1">
                                         <button type="button" @click="ouvrirProlonger(l)" title="Cliquer pour prolonger"
@@ -441,7 +452,7 @@
 
     <p class="mt-3 text-sm text-slate-400">Actualisation automatique. Dernière mise à jour : <span x-text="derniereSync || '—'"></span></p>
 
-    {{-- Modales (téléportées dans <body>) --}}
+    {{-- Modales --}}
     @include('wifi.partials.modales')
 
     <audio x-ref="audio" preload="auto"></audio>

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Parametre;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class WifiAlarmController extends Controller
@@ -27,7 +28,7 @@ class WifiAlarmController extends Controller
 
     public const SONS_INTEGRES = ['bip-classique', 'carillon', 'urgent'];
 
-    /** Extension réelle (déduite du contenu) → extension de stockage autorisée. */
+    /** Extension réelle (déduite ou originale) → extension de stockage autorisée. */
     private const EXTENSIONS = [
         'mp3' => 'mp3', 'mpga' => 'mp3',
         'wav' => 'wav', 'wave' => 'wav',
@@ -64,7 +65,12 @@ class WifiAlarmController extends Controller
                 $integre = $id;
             }
         } elseif ($valeur !== '') {
-            $fichier = $valeur;
+            // Sécurité : on vérifie que le fichier personnalisé existe réellement sur le disque
+            if (is_file(public_path(self::DOSSIER . '/' . $valeur))) {
+                $fichier = $valeur;
+            } else {
+                $integre = 'bip-classique';
+            }
         }
 
         return [
@@ -108,44 +114,86 @@ class WifiAlarmController extends Controller
 
     public function uploader(Request $request): JsonResponse
     {
-        $tailleMaxMo = self::tailleMaxMo();
+        try {
+            $tailleMaxMo = self::tailleMaxMo();
 
-        $request->validate([
-            'son' => ['required', 'file', 'max:' . ($tailleMaxMo * 1024), 'mimes:mp3,wav,ogg,m4a,aac'],
-        ], [
-            'son.max'   => "Le fichier dépasse la taille maximale de {$tailleMaxMo} Mo.",
-            'son.mimes' => 'Format non accepté. Utilisez MP3, WAV, OGG, M4A ou AAC.',
-        ]);
+            if (!$request->hasFile('son')) {
+                return response()->json([
+                    'ok' => false,
+                    'message' => 'Aucun fichier reçu ou le fichier dépasse la limite configurée sur le serveur web.',
+                ], 422);
+            }
 
-        $fichier = $request->file('son');
+            $fichier = $request->file('son');
 
-        // L'extension est déduite du CONTENU du fichier (pas du nom envoyé par le
-        // navigateur) et doit appartenir à la liste blanche : impossible de déposer
-        // un fichier exécutable dans public/sounds/.
-        $ext = self::EXTENSIONS[strtolower((string) $fichier->guessExtension())]
-            ?? self::EXTENSIONS[strtolower((string) $fichier->getClientOriginalExtension())]
-            ?? null;
+            if (!$fichier->isValid()) {
+                $codeErreur = $fichier->getError();
+                $message = match ($codeErreur) {
+                    UPLOAD_ERR_INI_SIZE   => "Le fichier dépasse la taille maximale autorisée par PHP (upload_max_filesize).",
+                    UPLOAD_ERR_FORM_SIZE  => "Le fichier dépasse la taille maximale autorisée par le formulaire.",
+                    UPLOAD_ERR_PARTIAL    => "Le fichier n'a été que partiellement téléchargé.",
+                    UPLOAD_ERR_NO_FILE    => "Aucun fichier n'a été transmis.",
+                    UPLOAD_ERR_NO_TMP_DIR => "Dossier temporaire manquant sur le serveur.",
+                    UPLOAD_ERR_CANT_WRITE => "Échec de l'écriture du fichier sur le disque du serveur.",
+                    default               => "Erreur lors du transfert du fichier (code {$codeErreur}).",
+                };
+                return response()->json(['ok' => false, 'message' => $message], 422);
+            }
 
-        if ($ext === null) {
-            return response()->json(['ok' => false, 'message' => 'Format audio non reconnu.'], 422);
+            // Vérification de la taille maximale
+            $tailleOctets = $fichier->getSize();
+            if ($tailleOctets > ($tailleMaxMo * 1024 * 1024)) {
+                return response()->json([
+                    'ok' => false,
+                    'message' => "Le fichier dépasse la taille maximale de {$tailleMaxMo} Mo.",
+                ], 422);
+            }
+
+            // Résolution de l'extension de manière tolérante et sécurisée
+            $extClient = strtolower($fichier->getClientOriginalExtension());
+            $guessExt  = null;
+            try {
+                $guessExt = strtolower((string) $fichier->guessExtension());
+            } catch (\Throwable $e) {}
+
+            $ext = self::EXTENSIONS[$guessExt] ?? self::EXTENSIONS[$extClient] ?? null;
+
+            if ($ext === null) {
+                return response()->json([
+                    'ok' => false,
+                    'message' => 'Format non accepté. Utilisez un fichier MP3, WAV, OGG, M4A ou AAC.',
+                ], 422);
+            }
+
+            $base = pathinfo($fichier->getClientOriginalName(), PATHINFO_FILENAME);
+            $base = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $base) ?: 'son';
+            $base = mb_substr($base, 0, 60);
+            $nom  = $base . '-' . now()->format('YmdHis') . '-' . Str::lower(Str::random(4)) . '.' . $ext;
+
+            $dossierStockage = public_path(self::DOSSIER);
+            if (!is_dir($dossierStockage)) {
+                if (!@mkdir($dossierStockage, 0755, true) && !is_dir($dossierStockage)) {
+                    return response()->json([
+                        'ok' => false,
+                        'message' => 'Impossible d\'accéder au dossier de stockage des sons.',
+                    ], 500);
+                }
+            }
+
+            $fichier->move($dossierStockage, $nom);
+
+            return response()->json([
+                'ok'  => true,
+                'nom' => $nom,
+                'url' => '/' . self::DOSSIER . '/' . rawurlencode($nom),
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('WifiAlarmController::uploader — ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
+            return response()->json([
+                'ok' => false,
+                'message' => 'Erreur lors de l\'enregistrement du son : ' . $e->getMessage(),
+            ], 500);
         }
-
-        $base = pathinfo($fichier->getClientOriginalName(), PATHINFO_FILENAME);
-        $base = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $base) ?: 'son';
-        $base = mb_substr($base, 0, 60);
-        $nom  = $base . '-' . now()->format('YmdHis') . '-' . Str::lower(Str::random(4)) . '.' . $ext;
-
-        if (!is_dir(public_path(self::DOSSIER))) {
-            mkdir(public_path(self::DOSSIER), 0755, true);
-        }
-
-        $fichier->move(public_path(self::DOSSIER), $nom);
-
-        return response()->json([
-            'ok'  => true,
-            'nom' => $nom,
-            'url' => '/' . self::DOSSIER . '/' . rawurlencode($nom),
-        ]);
     }
 
     /**
@@ -167,7 +215,7 @@ class WifiAlarmController extends Controller
         }
 
         if (!$this->extensionAutorisee($nom) || !is_file(public_path(self::DOSSIER . '/' . $nom))) {
-            return response()->json(['ok' => false, 'message' => 'Fichier introuvable.'], 404);
+            return response()->json(['ok' => false, 'message' => 'Fichier introuvable sur le serveur.'], 404);
         }
 
         Parametre::set(self::CLE_SOUND, $nom);
