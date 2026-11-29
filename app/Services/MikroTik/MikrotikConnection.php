@@ -11,6 +11,10 @@ use RuntimeException;
  * du protocole "sentences" de RouterOS.
  *
  * Compatible RouterOS 6.43+ (login simple) et 7.x.
+ *
+ * Fiabilité : une phrase est envoyée en UN SEUL bloc (et non un envoi par mot), et l'écriture
+ * est répétée jusqu'à ce que tous les octets soient partis. Sur un chemin Wi-Fi ou NAT,
+ * des envois fragmentés sont la première cause de réponses perdues ou de timeouts aléatoires.
  */
 class MikrotikConnection
 {
@@ -61,7 +65,9 @@ class MikrotikConnection
             );
         }
 
-        stream_set_timeout($socket, (int) $this->timeout);
+        $secondes      = (int) floor($this->timeout);
+        $microsecondes = (int) round(($this->timeout - $secondes) * 1000000);
+        stream_set_timeout($socket, max(1, $secondes), $secondes >= 1 ? $microsecondes : max(0, $microsecondes));
         $this->socket = $socket;
     }
 
@@ -91,11 +97,15 @@ class MikrotikConnection
             throw new RuntimeException('Non connecté au MikroTik.');
         }
 
+        $tampon = '';
         foreach ($words as $word) {
-            $this->writeWord($word);
+            $word    = (string) $word;
+            $tampon .= $this->encodeLength(strlen($word)) . $word;
         }
         // Fin de phrase = mot vide
-        $this->writeWord('');
+        $tampon .= "\x00";
+
+        $this->ecrireTout($tampon);
 
         return $this->readReply();
     }
@@ -104,9 +114,30 @@ class MikrotikConnection
     // Encodage / décodage
     // -----------------------------------------------------------------
 
-    private function writeWord(string $word): void
+    /** Écrit TOUS les octets : fwrite peut en écrire moins que demandé. */
+    private function ecrireTout(string $donnees): void
     {
-        fwrite($this->socket, $this->encodeLength(strlen($word)) . $word);
+        $total  = strlen($donnees);
+        $ecrit  = 0;
+        $vides  = 0;
+
+        while ($ecrit < $total) {
+            $n = @fwrite($this->socket, substr($donnees, $ecrit));
+
+            if ($n === false) {
+                throw new RuntimeException('Écriture MikroTik échouée.');
+            }
+            if ($n === 0) {
+                if (++$vides > 50) {
+                    throw new RuntimeException('Écriture MikroTik bloquée.');
+                }
+                usleep(20000);
+                continue;
+            }
+
+            $vides  = 0;
+            $ecrit += $n;
+        }
     }
 
     private function encodeLength(int $length): string

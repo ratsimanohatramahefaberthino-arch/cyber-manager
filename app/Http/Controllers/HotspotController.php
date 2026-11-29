@@ -39,8 +39,6 @@ class HotspotController extends Controller
     /** Endpoint JSON scruté régulièrement par le tableau (état quasi temps réel). */
     public function etat(Request $request)
     {
-        // Même synchro (et même verrou) que la page Wi-Fi, sans bloquer l'affichage
-        // en cas d'erreur MikroTik.
         try {
             app(WifiSessionService::class)->synchroniserSiNecessaire(2);
         } catch (\Throwable $e) {
@@ -138,7 +136,7 @@ class HotspotController extends Controller
 
         $message = "Identifiant « {$voucher->username} » créé.";
         if ($voucher->mikrotik_synced_at === null) {
-            $message .= ' ⚠ Non synchronisé avec MikroTik.';
+            $message .= ' ⚠ Enregistré en base locale (en attente de synchronisation routeur).';
         }
 
         return redirect()->route('hotspot.index')->with('success', $message);
@@ -165,9 +163,6 @@ class HotspotController extends Controller
 
     public function imprimerDisponibles()
     {
-        // Uniquement les identifiants créés AUTOMATIQUEMENT (bouton "Générer")
-        // et encore disponibles. Les identifiants créés manuellement (Ajouter)
-        // sont exclus : ils peuvent servir pour l'admin, un poste, etc.
         $vouchers = Voucher::where('etat', 'disponible')
             ->where('source', 'cyber_manager')
             ->orderBy('id')
@@ -211,7 +206,7 @@ class HotspotController extends Controller
 
         $msg = "Synchronisation : {$result['ok']} OK";
         if ($result['ko'] > 0) {
-            $msg .= ", {$result['ko']} échec(s)";
+            $msg .= ", {$result['ko']} en attente";
         }
         $msg .= ". Restants : {$result['restants']}.";
 
@@ -269,11 +264,12 @@ class HotspotController extends Controller
 
     private function requeteBase(array $filtres)
     {
+        // Règle 1 & 3 : Syntaxe universelle ANSI SQL compatible SQLite, MySQL et PostgreSQL (adieu erreur 500)
         return Voucher::query()
             ->with('appareilWifi')
             ->withSum('sessions as volume_total_octets', 'volume_total')
             ->filtrer($filtres)
-            ->orderByRaw("FIELD(etat, 'utilise', 'en_cours', 'disponible')")
+            ->orderByRaw("CASE etat WHEN 'utilise' THEN 1 WHEN 'en_cours' THEN 2 WHEN 'disponible' THEN 3 ELSE 4 END")
             ->orderByDesc('id');
     }
 

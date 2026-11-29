@@ -28,5 +28,10 @@ Schedule::command('postes:maintenance')->everyTenSeconds();
 // Accès Internet des postes : réconciliation avec le routeur
 Schedule::command('postes:maintenance --reseau')->everyThirtySeconds();
 
+// Réconciliation continue du portail captif et des adresses IP avec le routeur (Walled Garden, DNS, redirection)
+Schedule::command('portail:reconcilier')
+    ->everyMinute()
+    ->withoutOverlapping(5);
+
 // RETIRÉ : « sessions:expire » (ancien moteur SessionService). Il contredisait le nouveau moteur
 // (ignore les temps de coupure, état « expiree » inconnu, remise à zéro de duree_consommee).

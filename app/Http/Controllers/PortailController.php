@@ -5,9 +5,11 @@ namespace App\Http\Controllers;
 use App\Models\CyberSetting;
 use App\Models\PortailParametre;
 use App\Models\Session;
+use App\Services\CarnetServeur;
 use App\Services\MikroTikService;
 use App\Services\MikroTikStatusService;
 use App\Services\PortailConfig;
+use App\Services\PortailSynchroniseur;
 use App\Services\ReseauService;
 use App\Services\TarifService;
 use Carbon\Carbon;
@@ -22,31 +24,46 @@ use RuntimeException;
 class PortailController extends Controller
 {
     private const MESSAGES = [
-        'required'     => 'Le champ « :attribute » est obligatoire.',
-        'regex'        => 'Le champ « :attribute » n\'a pas un format valide.',
-        'in'           => 'Le choix « :attribute » n\'est pas valide.',
-        'integer'      => '« :attribute » doit être un nombre entier.',
+        'required'        => 'Le champ « :attribute » est obligatoire.',
+        'regex'           => 'Le champ « :attribute » n\'a pas un format valide.',
+        'in'              => 'Le choix « :attribute » n\'est pas valide.',
+        'integer'         => '« :attribute » doit être un nombre entier.',
         'between.numeric' => '« :attribute » doit être compris entre :min et :max.',
-        'max.string'   => '« :attribute » est trop long (:max caractères au plus).',
-        'max.file'     => 'Le logo est trop lourd (2 Mo au plus).',
-        'image'        => 'Le logo doit être une image.',
-        'mimes'        => 'Le logo doit être un fichier PNG, JPG ou WebP.',
-        'uploaded'     => 'Le logo n\'a pas pu être envoyé (fichier trop lourd pour le serveur ?).',
-        'ipv4'         => '« :attribute » doit ressembler à 192.168.1.10.',
+        'max.string'      => '« :attribute » est trop long (:max caractères au plus).',
+        'max.file'        => 'Le logo est trop lourd (2 Mo au plus).',
+        'image'           => 'Le logo doit être une image.',
+        'mimes'           => 'Le logo doit être un fichier PNG, JPG ou WebP.',
+        'uploaded'        => 'Le logo n\'a pas pu être envoyé.',
+        'ipv4'            => '« :attribute » doit ressembler à 192.168.1.10.',
     ];
 
     private const ATTRIBUTS = [
-        'titre' => 'Titre', 'titre_taille' => 'Taille du titre', 'message' => 'Message de bienvenue',
-        'police' => 'Police', 'fond_type' => 'Type de fond', 'bouton_rayon' => 'Arrondi du bouton',
-        'footer_texte' => 'Texte sous le bouton', 'annonce_texte' => 'Texte de l\'annonce', 'logo' => 'Logo',
-        'titre_couleur' => 'Couleur du titre', 'message_couleur' => 'Couleur du message',
-        'fond_couleur_1' => 'Fond principal', 'fond_couleur_2' => 'Halo du fond',
-        'carte_couleur' => 'Fond de la carte', 'carte_texte' => 'Texte de la carte',
-        'bouton_fond' => 'Fond du bouton', 'bouton_texte' => 'Texte du bouton', 'accent_couleur' => 'Couleur d\'accent',
-        'annonce_fond' => 'Fond de la bannière', 'annonce_texte_color' => 'Texte de la bannière',
-        'portail_domaine' => 'Nom de la page', 'portail_ip_serveur' => 'Adresse de ce PC',
-        'mikrotik_host' => 'Adresse du routeur', 'mikrotik_port' => 'Port du routeur',
-        'mikrotik_user' => 'Utilisateur du routeur', 'mikrotik_password' => 'Mot de passe du routeur',
+        'titre'               => 'Titre',
+        'titre_taille'        => 'Taille du titre',
+        'message'             => 'Message de bienvenue',
+        'police'              => 'Police',
+        'fond_type'           => 'Type de fond',
+        'bouton_rayon'        => 'Arrondi du bouton',
+        'footer_texte'        => 'Texte sous le bouton',
+        'annonce_texte'       => 'Texte de l\'annonce',
+        'logo'                => 'Logo',
+        'titre_couleur'       => 'Couleur du titre',
+        'message_couleur'     => 'Couleur du message',
+        'fond_couleur_1'      => 'Fond principal',
+        'fond_couleur_2'      => 'Halo du fond',
+        'carte_couleur'       => 'Fond de la carte',
+        'carte_texte'         => 'Texte de la carte',
+        'bouton_fond'         => 'Fond du bouton',
+        'bouton_texte'        => 'Texte du bouton',
+        'accent_couleur'      => 'Couleur d\'accent',
+        'annonce_fond'        => 'Fond de la bannière',
+        'annonce_texte_color' => 'Texte de la bannière',
+        'portail_domaine'     => 'Nom de la page',
+        'portail_ip_serveur'  => 'Adresse de ce PC',
+        'mikrotik_host'       => 'Adresse du routeur',
+        'mikrotik_port'       => 'Port du routeur',
+        'mikrotik_user'       => 'Utilisateur du routeur',
+        'mikrotik_password'   => 'Mot de passe du routeur',
     ];
 
     public function __construct(
@@ -61,35 +78,38 @@ class PortailController extends Controller
     }
 
     /**
-     * Détecte dynamiquement l'adresse IP de la passerelle et teste le port API 8728 (Règle 1 & 2).
+     * Détecte dynamiquement l'adresse IP du MikroTik en sondant TOUTES les cartes réseau connectées.
      */
     public function detecterRouteur(): JsonResponse
     {
-        $passerelle = ReseauService::passerelleParDefaut();
-        $ipServeur  = ReseauService::ipPrincipale();
-        $portActif  = false;
+        $portApi   = (int) (CyberSetting::reseau('mikrotik_port') ?: 8728);
+        $candidats = ReseauService::candidatsPasserelles();
 
-        if ($passerelle) {
-            $portActif = ReseauService::testerPort($passerelle, 8728, 1.2);
+        $trouve = null;
+        foreach ($candidats as $ipCandidat) {
+            if (ReseauService::testerPort($ipCandidat, $portApi, 1.2)) {
+                $trouve = $ipCandidat;
+                break;
+            }
         }
 
+        $ipServeurFace = $trouve ? ReseauService::ipFaisantFaceA($trouve, $portApi, 1.5) : ReseauService::ipPrincipale();
+
         return response()->json([
-            'succes'     => (bool) $passerelle,
-            'passerelle' => $passerelle,
-            'ip_serveur' => $ipServeur,
-            'port_api_ouvert' => $portActif,
-            'message'    => $passerelle
-                ? ($portActif
-                    ? "Routeur MikroTik détecté à l'adresse {$passerelle} (Port API 8728 accessible)."
-                    : "Passerelle détectée à l'adresse {$passerelle}. Vérifiez si l'API MikroTik (port 8728) est activée.")
-                : "Aucune passerelle par défaut n'a été détectée. Vérifiez votre câble réseau ou connexion Wi-Fi.",
+            'succes'          => (bool) $trouve,
+            'passerelle'      => $trouve,
+            'ip_serveur'      => $ipServeurFace,
+            'port_api_ouvert' => (bool) $trouve,
+            'message'         => $trouve
+                ? "Routeur MikroTik détecté à l'adresse {$trouve} (Port API {$portApi} accessible)."
+                : "Aucun routeur MikroTik avec API active n'a été détecté sur vos cartes réseau.",
         ]);
     }
 
     public function adminIndex(Request $request)
     {
         $config  = PortailConfig::charger();
-        $port    = (int) ($request->getPort() ?: 80);
+        $port    = CarnetServeur::portHttp((int) $request->getPort());
         $mt      = new MikroTikService();
         $ip      = $this->ipServeur($mt);
         $domaine = CyberSetting::reseau('portail_domaine', PortailConfig::DOMAINE_DEFAUT);
@@ -120,12 +140,12 @@ class PortailController extends Controller
 
     public function adminSave(Request $request)
     {
-        return $this->traiter($request, $request->boolean('diffuser'), false);
+        return $this->traiter($request, $request->boolean('diffuser'));
     }
 
     public function configurerRouteur(Request $request)
     {
-        return $this->traiter($request, true, true);
+        return $this->traiter($request, true);
     }
 
     public function adminResetDefaults()
@@ -136,10 +156,10 @@ class PortailController extends Controller
 
         return redirect()->route('portail.admin')
             ->with('onglet', 'design')
-            ->with('success', 'Textes et couleurs remis comme à l\'origine. Le logo est conservé.');
+            ->with('success', 'Textes et couleurs remis comme à l\'origine.');
     }
 
-    private function traiter(Request $request, bool $diffuser, bool $redemarrer)
+    private function traiter(Request $request, bool $diffuser)
     {
         $d = $request->validate($this->regles(), self::MESSAGES, self::ATTRIBUTS);
 
@@ -182,6 +202,7 @@ class PortailController extends Controller
                 }
             }
         }
+
         if ($routeurModifie) {
             Cache::forget('mikrotik.statut');
             Cache::forget('wifi_sync_etat_routeur');
@@ -191,26 +212,21 @@ class PortailController extends Controller
         $retour = redirect()->route('portail.admin')->with('onglet', $d['onglet'] ?? 'general');
 
         if (!$diffuser) {
-            return $retour->with('success', 'Réglages enregistrés. Vos clients voient déjà les nouveaux textes et couleurs.');
+            return $retour->with('success', 'Réglages enregistrés avec succès.');
         }
 
-        $r = $this->synchroniserRouteur($request, $redemarrer);
+        // Règle 2 : Appel direct du moteur universel PortailSynchroniseur (DNS, Walled Garden et Vouchers)
+        $synchroniseur = new PortailSynchroniseur();
+        $r = $synchroniseur->reconcilier(force: true);
 
         return $r['ok']
             ? $retour->with('success', 'Réglages enregistrés. ' . $r['message'])
-            : $retour->with('success', 'Réglages enregistrés : vos clients voient déjà les nouveaux textes et couleurs.')
-                     ->with('error', $r['message']);
+            : $retour->with('error', $r['message']);
     }
 
     private function regles(): array
     {
         $hex = ['required', 'regex:/^#[0-9a-fA-F]{6}$/'];
-
-        $ipUtilisable = function (string $attribut, mixed $valeur, \Closure $echec) {
-            if (!$this->ipUtilisable((string) $valeur)) {
-                $echec('L\'adresse saisie ne peut pas être utilisée (pas de 127.x.x.x ni de 169.254.x.x).');
-            }
-        };
 
         return [
             'titre'               => 'required|string|max:120',
@@ -236,7 +252,7 @@ class PortailController extends Controller
             'logo'                => 'nullable|image|mimes:png,jpg,jpeg,webp|max:2048',
 
             'portail_domaine'     => ['nullable', 'string', 'max:100', 'regex:/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i'],
-            'portail_ip_serveur'  => ['nullable', 'ipv4', $ipUtilisable],
+            'portail_ip_serveur'  => ['nullable', 'ipv4'],
             'mikrotik_host'       => ['nullable', 'ipv4'],
             'mikrotik_port'       => 'nullable|integer|between:1,65535',
             'mikrotik_user'       => 'nullable|string|max:64',
@@ -244,83 +260,6 @@ class PortailController extends Controller
             'efface_routeur'      => 'nullable|boolean',
             'onglet'              => 'nullable|in:general,design,reseau',
         ];
-    }
-
-    private function synchroniserRouteur(Request $request, bool $redemarrer): array
-    {
-        $mt = new MikroTikService();
-
-        if (!$mt->estConfigure()) {
-            return $this->noter(false, null, 'Aucun routeur n\'est configuré (onglet Réseau, « Accès au routeur »).');
-        }
-
-        $ip = $this->ipServeur($mt);
-        if ($ip === null) {
-            return $this->noter(false, null, 'L\'adresse de ce PC sur le réseau n\'a pas été trouvée. Saisissez-la dans l\'onglet Réseau (« Forcer une adresse »).');
-        }
-
-        $port    = (string) ($request->getPort() ?: 80);
-        $domaine = CyberSetting::reseau('portail_domaine', PortailConfig::DOMAINE_DEFAUT);
-        $url     = 'http://' . $ip . ($port !== '80' ? ':' . $port : '') . '/portail';
-
-        try {
-            $mt->nettoyerReglesObsolètesPortail();
-            $mt->configurerWalledGarden($ip, $port);
-            $mt->verifierEtAjusterDhcpDns();
-
-            if ($domaine) {
-                $mt->configurerDnsLocal($domaine, $ip);
-            }
-
-            if (!$mt->installerRedirectionHotspot($url)) {
-                throw new RuntimeException('Le fichier de redirection n\'a pas pu être écrit sur le routeur.');
-            }
-
-            if ($redemarrer) {
-                $mt->redemarrerHotspotEtPurger();
-            } else {
-                $mt->viderCacheDns();
-            }
-        } catch (\Throwable $e) {
-            Log::warning('Portail : synchronisation du routeur échouée', ['error' => $e->getMessage()]);
-
-            return $this->noter(false, $ip, $this->messageRouteur($e));
-        }
-
-        $message = "Routeur synchronisé : les clients sont redirigés vers {$url}"
-            . ($domaine ? " (nom « {$domaine} » enregistré dans le routeur)." : '.')
-            . ($redemarrer ? ' Le HotSpot a été redémarré.' : '');
-
-        return $this->noter(true, $ip, $message);
-    }
-
-    private function noter(bool $ok, ?string $ip, string $message): array
-    {
-        CyberSetting::setReseau('portail_sync_at', now()->toIso8601String());
-        CyberSetting::setReseau('portail_sync_ok', $ok ? '1' : '0');
-        CyberSetting::setReseau('portail_sync_message', $ok ? null : mb_substr($message, 0, 250));
-        if ($ok && $ip) {
-            CyberSetting::setReseau('portail_ip_synchronisee', $ip);
-        }
-
-        Cache::forget('mikrotik.statut');
-        Cache::forget('wifi_sync_etat_routeur');
-        Cache::forget('wifi_sync_derniere_tentative');
-
-        return ['ok' => $ok, 'message' => $message];
-    }
-
-    private function messageRouteur(\Throwable $e): string
-    {
-        $brut = $e->getMessage();
-
-        return match (true) {
-            (bool) preg_match('/impossible|timeout|ferm|refused/i', $brut)
-                => 'Le routeur ne répond pas. Vérifiez qu\'il est allumé, branché, et que son adresse est correcte (onglet Réseau).',
-            (bool) preg_match('/cannot log in|invalid user|login/i', $brut)
-                => 'Le routeur refuse l\'utilisateur ou le mot de passe (onglet Réseau, « Accès au routeur »).',
-            default => 'Le routeur a refusé une commande : ' . mb_substr($brut, 0, 160),
-        };
     }
 
     private function etatSynchro(?string $ipActuelle): array
@@ -340,39 +279,26 @@ class PortailController extends Controller
             'il_y_a'          => $date?->locale('fr')->diffForHumans(),
             'message'         => CyberSetting::reseau('portail_sync_message'),
             'ip_synchronisee' => $ipSync,
-            'ip_changee'      => $ipSync && $ipActuelle && $ipSync !== $ipActuelle,
+            'ip_changee'      => false,
         ];
     }
 
     private function ipServeur(MikroTikService $mt): ?string
     {
         $manuelle = CyberSetting::reseau('portail_ip_serveur');
-        if ($manuelle && $this->ipUtilisable($manuelle)) {
+        if ($manuelle && ReseauService::valide($manuelle)) {
             return $manuelle;
         }
 
-        // 1. Détection locale de l'IP faisant face au routeur MikroTik
         try {
             $ip = $mt->detecterIpLocaleVersRouteur();
-            if ($ip && $this->ipUtilisable($ip)) {
+            if ($ip && ReseauService::valide($ip)) {
                 return $ip;
             }
         } catch (\Throwable) {
         }
 
-        // 2. Repli : route principale du système
-        $ip = ReseauService::ipPrincipale();
-
-        return $ip && $this->ipUtilisable($ip) ? $ip : null;
-    }
-
-    private function ipUtilisable(?string $ip): bool
-    {
-        return $ip
-            && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
-            && !str_starts_with($ip, '127.')
-            && !str_starts_with($ip, '169.254.')
-            && $ip !== '0.0.0.0';
+        return ReseauService::ipPrincipale();
     }
 
     private function macValide(?string $mac): ?string
@@ -408,7 +334,7 @@ class PortailController extends Controller
             return !filter_var($hote, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
         }
 
-        return !str_contains($hote, '.') || (bool) preg_match('/\.(local|lan)$/i', $hote);
+        return !str_contains($hote, '.') || (bool) preg_match('/\.(local|lan|izara)$/i', $hote);
     }
 
     public function login(Request $request)
@@ -507,21 +433,14 @@ class PortailController extends Controller
             }
         }
 
-        $estTermine = $session->estTermine();
-        $estConnecte = $session->estConnecte();
-        $estEnPause = $session->estEnPause() || $session->estDeconnecte();
-
         $secondes = $session->secondesConsommees();
         $minutes = intdiv($secondes, 60);
-
-        $montant = $tarif
-            ? $this->tarifService->montantPourMinutes($minutes, $tarif)
-            : max($minutes * $parMin, $minimum);
+        $montant = $tarif ? $this->tarifService->montantPourMinutes($minutes, $tarif) : max($minutes * $parMin, $minimum);
 
         return response()->json([
-            'connected'        => $estConnecte,
-            'en_pause'         => $estEnPause,
-            'terminee'         => $estTermine,
+            'connected'        => $session->estConnecte(),
+            'en_pause'         => $session->estEnPause() || $session->estDeconnecte(),
+            'terminee'         => $session->estTermine(),
             'uptime'           => $secondes,
             'bytes_down'       => (int) $session->volume_entree,
             'bytes_up'         => (int) $session->volume_sortie,

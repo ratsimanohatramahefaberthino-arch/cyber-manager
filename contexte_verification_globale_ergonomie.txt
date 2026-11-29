@@ -1,0 +1,3422 @@
+# ================================================================
+# CONTEXTE COMPLET : ERGONOMIE, ACCES DU PERSONNEL & STABILITE
+# ================================================================
+
+--- START OF FILE: cyber-manager/routes/web.php ---
+<?php
+
+use App\Http\Controllers\HotspotController;
+use App\Http\Controllers\ProfileController;
+use App\Http\Middleware\RoleMiddleware;
+use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\PosteController;
+use App\Http\Controllers\SessionController;
+use App\Http\Controllers\TarifController;
+use App\Http\Controllers\WifiController;
+use App\Http\Controllers\MikroTikStatusController;
+use App\Http\Controllers\WifiAlarmController;
+use App\Http\Controllers\PortailController;
+use App\Http\Controllers\Api\AgentController;
+use App\Http\Controllers\ParametresController;
+use App\Http\Controllers\HistoriqueController;
+use App\Http\Controllers\StatistiqueController;
+use App\Http\Controllers\EnregistrementController;
+use App\Http\Controllers\ProductionController;
+use App\Http\Controllers\AvatarController;
+use App\Http\Controllers\PersonnelController;
+use App\Http\Controllers\InstallationController;
+use App\Http\Controllers\VersionsController;
+use App\Http\Controllers\ParcController;
+use App\Http\Controllers\IncidentController;
+use App\Http\Controllers\ResilienceParametresController;
+
+/*
+|--------------------------------------------------------------------------
+| Routes publiques
+|--------------------------------------------------------------------------
+*/
+
+Route::get('/', function () {
+    if (auth()->check()) {
+        return redirect()->route('dashboard');
+    }
+    return redirect()->route('login');
+});
+
+/*
+|--------------------------------------------------------------------------
+| Routes protégées (auth) — admin ET personnel
+| Les blocs « $admin » sont réservés à l'administrateur.
+|--------------------------------------------------------------------------
+*/
+
+$admin = RoleMiddleware::class . ':admin';
+
+Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
+
+    // Dashboard
+    Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
+
+    // Tarifs : consultation pour tous, modification réservée à l'admin
+    Route::get('/tarifs', [TarifController::class, 'index'])->name('tarifs.index');
+    Route::post('/tarifs/simuler', [TarifController::class, 'simuler'])->name('tarifs.simuler');
+
+    Route::middleware($admin)->group(function () {
+        Route::post('/tarifs/passer-separe', [TarifController::class, 'passerSepare'])->name('tarifs.passer-separe');
+        Route::post('/tarifs/passer-unifie', [TarifController::class, 'passerUnifie'])->name('tarifs.passer-unifie');
+        Route::post('/tarifs/reinitialiser', [TarifController::class, 'reinitialiser'])->name('tarifs.reinitialiser');
+        Route::patch('/tarifs/{tarif}', [TarifController::class, 'update'])->name('tarifs.update');
+        Route::post('/tarifs/{tarif}/raccourcis', [TarifController::class, 'storeRaccourci'])->name('tarifs.raccourcis.store');
+        Route::delete('/tarifs/{tarif}/raccourcis/{raccourci}', [TarifController::class, 'destroyRaccourci'])->name('tarifs.raccourcis.destroy');
+    });
+
+    // Sessions
+    Route::get('/sessions', [SessionController::class, 'index'])->name('sessions.index');
+    Route::post('/sessions', [SessionController::class, 'store'])->name('sessions.store');
+
+    // Postes
+    Route::get('/postes',       [PosteController::class, 'index'])->name('postes.index');
+    Route::get('/postes/etat',  [PosteController::class, 'etat'])->name('postes.etat');
+
+    Route::post('/postes/raccourcis',                [PosteController::class, 'ajouterRaccourci'])->name('postes.raccourcis.store');
+    Route::post('/postes/raccourcis/{id}/supprimer', [PosteController::class, 'supprimerRaccourci'])->name('postes.raccourcis.destroy');
+
+    Route::get('/postes/{poste}/chat',         [PosteController::class, 'chat'])->name('postes.chat');
+    Route::post('/postes/{poste}/message',     [PosteController::class, 'envoyerMessage'])->name('postes.message');
+
+    Route::post('/postes/{poste}/demarrer',    [PosteController::class, 'demarrer'])->name('postes.demarrer');
+    Route::post('/postes/{poste}/fermer',      [PosteController::class, 'fermer'])->name('postes.fermer');
+    Route::post('/postes/{poste}/suspendre',   [PosteController::class, 'suspendre'])->name('postes.suspendre');
+    Route::post('/postes/{poste}/reprendre',   [PosteController::class, 'reprendre'])->name('postes.reprendre');
+    Route::post('/postes/{poste}/verrouiller', [PosteController::class, 'verrouiller'])->name('postes.verrouiller');
+    Route::post('/postes/{poste}/debloquer',   [PosteController::class, 'debloquer'])->name('postes.debloquer');
+    Route::post('/postes/{poste}/desactiver',  [PosteController::class, 'desactiver'])->name('postes.desactiver');
+    Route::post('/postes/{poste}/activer',     [PosteController::class, 'activer'])->name('postes.activer');
+    Route::post('/postes/{poste}/arreter',     [PosteController::class, 'arreter'])->name('postes.arreter');
+    Route::post('/postes/{poste}/recharger',   [PosteController::class, 'recharger'])->name('postes.recharger');
+
+    // Incidents (lecture pour tous les connectés)
+    Route::get('/incidents',          [IncidentController::class, 'index'])->name('incidents.index');
+    Route::get('/incidents/bandeau',  [IncidentController::class, 'bandeau'])->name('incidents.bandeau');
+    Route::get('/incidents/{incident}', [IncidentController::class, 'show'])->whereNumber('incident')->name('incidents.show');
+
+    // ADMIN : enregistrement, paramètres, personnel, versions, installation
+    Route::middleware($admin)->group(function () {
+        // Enregistrement
+        Route::get('/enregistrement',                          [EnregistrementController::class, 'index'])->name('enregistrement.index');
+        Route::post('/enregistrement/code',                    [EnregistrementController::class, 'regenererCode'])->name('enregistrement.code');
+        Route::post('/enregistrement/postes/{poste}/renommer', [EnregistrementController::class, 'renommer'])->name('enregistrement.renommer');
+        Route::post('/enregistrement/postes/{poste}/separer',  [EnregistrementController::class, 'separer'])->name('enregistrement.separer');
+        Route::post('/enregistrement/postes/{poste}/ignorer',  [EnregistrementController::class, 'ignorerConflit'])->name('enregistrement.ignorer');
+
+        // Paramètres généraux
+        Route::get('/parametres',         [ParametresController::class, 'index'])->name('parametres.index');
+        Route::post('/parametres',        [ParametresController::class, 'update'])->name('parametres.update');
+        Route::delete('/parametres/logo', [ParametresController::class, 'supprimerLogo'])->name('parametres.logo.supprimer');
+
+        // Mode Production
+        Route::get('/parametres/production',  [ProductionController::class, 'index'])->name('parametres.production.index');
+        Route::post('/parametres/production', [ProductionController::class, 'appliquer'])->name('parametres.production.appliquer');
+
+        // Gestion du Personnel
+        Route::get('/parametres/personnel',                                     [PersonnelController::class, 'index'])->name('parametres.personnel.index');
+        Route::post('/parametres/personnel',                                    [PersonnelController::class, 'store'])->name('parametres.personnel.store');
+        Route::patch('/parametres/personnel/{utilisateur}',                     [PersonnelController::class, 'update'])->name('parametres.personnel.update');
+        Route::delete('/parametres/personnel/{utilisateur}',                    [PersonnelController::class, 'destroy'])->name('parametres.personnel.destroy');
+        Route::post('/parametres/personnel/{utilisateur}/reinitialiser',        [PersonnelController::class, 'reinitialiserMotDePasse'])->name('parametres.personnel.reinitialiser');
+        Route::post('/parametres/personnel/{utilisateur}/deconnecter-partout',  [PersonnelController::class, 'deconnecterPartout'])->name('parametres.personnel.deconnecter');
+        Route::delete('/parametres/personnel/{utilisateur}/avatar',             [PersonnelController::class, 'supprimerAvatar'])->name('parametres.personnel.avatar.supprimer');
+        Route::post('/parametres/personnel/{utilisateur}/debloquer',            [PersonnelController::class, 'debloquer'])->name('parametres.personnel.debloquer');
+
+        // Installation (Étape 9)
+        Route::get('/parametres/installation',             [InstallationController::class, 'index'])->name('parametres.installation.index');
+        Route::get('/parametres/installation/telecharger', [InstallationController::class, 'telecharger'])->name('parametres.installation.telecharger');
+        Route::get('/parametres/installation/fichier/{cle}', [InstallationController::class, 'fichier'])->name('parametres.installation.fichier');
+        Route::get('/parametres/installation/postes',      [InstallationController::class, 'postes'])->name('parametres.installation.postes');
+        Route::post('/parametres/installation/postes/{poste}/renommer', [InstallationController::class, 'renommer'])->name('parametres.installation.renommer');
+
+        // Versions (Étape 10)
+        Route::get('/parametres/versions',                     [VersionsController::class, 'index'])->name('parametres.versions.index');
+        Route::post('/parametres/versions/televerser',         [VersionsController::class, 'televerser'])->name('parametres.versions.televerser');
+        Route::post('/parametres/versions/{version}/pilote',   [VersionsController::class, 'pilote'])->name('parametres.versions.pilote');
+        Route::post('/parametres/versions/{version}/general',  [VersionsController::class, 'general'])->name('parametres.versions.general');
+        Route::post('/parametres/versions/{version}/depublier',[VersionsController::class, 'depublier'])->name('parametres.versions.depublier');
+        Route::delete('/parametres/versions/{version}',        [VersionsController::class, 'supprimer'])->name('parametres.versions.supprimer');
+        Route::get('/parametres/versions/{version}/telecharger', [VersionsController::class, 'telecharger'])->name('parametres.versions.telecharger');
+        Route::post('/parametres/versions/forcer-maj',           [VersionsController::class, 'forcerMiseAJour'])->name('parametres.versions.forcer');
+
+        // Routes pour le Parc (Étape 11)
+        Route::get('/parametres/parc',                          [ParcController::class, 'index'])->name('parametres.parc.index');
+        Route::post('/parametres/parc/{poste}/renommer',        [ParcController::class, 'renommer'])->name('parametres.parc.renommer');
+        Route::post('/parametres/parc/{poste}/maintenance',     [ParcController::class, 'maintenance'])->name('parametres.parc.maintenance');
+        Route::get('/parametres/parc/{poste}/logs',             [ParcController::class, 'logs'])->name('parametres.parc.logs');
+        Route::post('/parametres/parc/{poste}/redemarrer',      [ParcController::class, 'redemarrer'])->name('parametres.parc.redemarrer');
+        Route::post('/parametres/parc/restrictions',            [ParcController::class, 'restrictions'])->name('parametres.parc.restrictions');
+
+        // Décisions sur les incidents
+        Route::post('/incidents/horloge/confirmer',              [IncidentController::class, 'confirmerHorloge'])->name('incidents.horloge.confirmer');
+        Route::post('/incidents/{incident}/reprendre-tout',      [IncidentController::class, 'reprendreTout'])->name('incidents.reprendre-tout');
+        Route::post('/incidents/{incident}/cloturer-tout',       [IncidentController::class, 'cloturerTout'])->name('incidents.cloturer-tout');
+        Route::post('/incidents/{incident}/acquitter',           [IncidentController::class, 'acquitter'])->name('incidents.acquitter');
+        Route::post('/incidents/{incident}/sessions/{session}/reprendre', [IncidentController::class, 'reprendreSession'])->name('incidents.session.reprendre');
+        Route::post('/incidents/{incident}/sessions/{session}/cloturer',  [IncidentController::class, 'cloturerSession'])->name('incidents.session.cloturer');
+
+        // Réglages de résilience
+        Route::get('/parametres/resilience',                [ResilienceParametresController::class, 'index'])->name('parametres.resilience.index');
+        Route::post('/parametres/resilience',               [ResilienceParametresController::class, 'update'])->name('parametres.resilience.update');
+        Route::post('/parametres/resilience/reinitialiser', [ResilienceParametresController::class, 'reinitialiser'])->name('parametres.resilience.reinitialiser');
+    });
+
+    // Historique et statistiques
+    Route::get('/historique',        [HistoriqueController::class, 'index'])->name('historique.index');
+    Route::get('/historique/export', [HistoriqueController::class, 'export'])->name('historique.export');
+    Route::get('/statistiques',      [StatistiqueController::class, 'index'])->name('statistiques.index');
+
+    // Profil utilisateur
+    Route::get('/profile',            [ProfileController::class, 'edit'])->name('profile.edit');
+    Route::patch('/profile',          [ProfileController::class, 'update'])->name('profile.update');
+    Route::patch('/profile/password', [ProfileController::class, 'updatePassword'])->name('profile.password');
+    Route::delete('/profile/avatar',  [ProfileController::class, 'supprimerAvatar'])->name('profile.avatar.supprimer');
+
+    // Alias pour la compatibilité
+    Route::get('/mon-profil', [ProfileController::class, 'edit'])->name('parametres.profil');
+
+    // Route pour "Changer de compte"
+    Route::post('/changer-compte', function () {
+        auth()->logout();
+        request()->session()->invalidate();
+        request()->session()->regenerateToken();
+        return redirect()->route('login')->with('info', 'Vous avez été déconnecté pour changer de compte.');
+    })->name('changer-compte');
+
+    // MikroTik — statut
+    Route::get('/mikrotik/statut', [MikroTikStatusController::class, 'show'])->name('mikrotik.statut');
+
+    // HotSpot
+    Route::get('/hotspot', [HotspotController::class, 'index'])->name('hotspot.index');
+    Route::get('/hotspot/etat', [HotspotController::class, 'etat'])->name('hotspot.etat');
+    Route::get('/hotspot/options-mikrotik', [HotspotController::class, 'optionsMikrotik'])->name('hotspot.options-mikrotik');
+    Route::post('/hotspot/generer', [HotspotController::class, 'generer'])->name('hotspot.generer');
+    Route::post('/hotspot/ajouter', [HotspotController::class, 'ajouter'])->name('hotspot.ajouter');
+    Route::get('/hotspot/imprimer/{lot}', [HotspotController::class, 'imprimerLot'])->name('hotspot.imprimer.lot');
+    Route::get('/hotspot/imprimer-disponibles', [HotspotController::class, 'imprimerDisponibles'])->name('hotspot.imprimer.disponibles');
+    Route::post('/hotspot/{voucher}/proteger', [HotspotController::class, 'proteger'])->name('hotspot.proteger');
+    Route::post('/hotspot/appareils/{appareil}/renommer', [HotspotController::class, 'renommerAppareil'])->name('hotspot.appareils.renommer');
+    Route::post('/hotspot/synchroniser-tout', [HotspotController::class, 'synchroniserTout'])->name('hotspot.synchroniser-tout');
+    Route::post('/hotspot/supprimer-masse', [HotspotController::class, 'supprimerMasse'])->name('hotspot.supprimer-masse');
+    Route::post('/hotspot/pool-mode', [HotspotController::class, 'poolMode'])->name('hotspot.pool-mode');
+
+    // Wi-Fi
+    Route::get('/wifi', [WifiController::class, 'index'])->name('wifi.index');
+    Route::get('/wifi/etat', [WifiController::class, 'etat'])->name('wifi.etat');
+
+    Route::get('/wifi/comptes', [WifiController::class, 'comptes'])->name('wifi.comptes');
+    Route::post('/wifi/sync', [WifiController::class, 'syncNow'])->name('wifi.sync');
+    Route::post('/wifi/deconnecter', [WifiController::class, 'deconnecter'])->name('wifi.deconnecter');
+    Route::post('/wifi/comptes/{username}/toggle', [WifiController::class, 'toggleCompte'])->name('wifi.comptes.toggle');
+    Route::delete('/wifi/comptes/{username}', [WifiController::class, 'supprimerCompte'])->name('wifi.comptes.supprimer');
+
+    Route::post('/wifi/session/{session}/arreter',  [WifiController::class, 'arreter'])->name('wifi.session.arreter');
+    Route::post('/wifi/session/{session}/continuer', [WifiController::class, 'continuer'])->name('wifi.session.continuer');
+    Route::delete('/wifi/session/{session}',         [WifiController::class, 'supprimer'])->name('wifi.session.supprimer');
+    Route::post('/wifi/session/supprimer-masse',     [WifiController::class, 'supprimerMasse'])->name('wifi.session.supprimer-masse');
+    Route::post('/wifi/session/{session}/remarque', [WifiController::class, 'enregistrerRemarque'])->name('wifi.session.remarque');
+
+    Route::post('/wifi/session/{session}/alarme',            [WifiController::class, 'definirAlarme'])->name('wifi.session.alarme');
+    Route::post('/wifi/session/{session}/alarme/prolonger',  [WifiController::class, 'prolongerAlarme'])->name('wifi.session.alarme.prolonger');
+    Route::post('/wifi/session/{session}/alarme/annuler',    [WifiController::class, 'annulerAlarme'])->name('wifi.session.alarme.annuler');
+    Route::post('/wifi/session/{session}/alarme/acquitter',  [WifiController::class, 'acquitterAlarme'])->name('wifi.session.alarme.acquitter');
+    Route::post('/wifi/session/{session}/alarme/declencher', [WifiController::class, 'marquerAlarmeDeclenchee'])->name('wifi.session.alarme.declencher');
+
+    // Réglages de l'alarme Wi-Fi
+    Route::get('/wifi/alarme', [WifiAlarmController::class, 'index'])->name('wifi.alarme.index');
+    Route::middleware($admin)->group(function () {
+        Route::post('/wifi/alarme/reglages',      [WifiAlarmController::class, 'reglages'])->name('wifi.alarme.reglages');
+        Route::post('/wifi/alarme/son',           [WifiAlarmController::class, 'uploader'])->name('wifi.alarme.son');
+        Route::post('/wifi/alarme/son/choisir',   [WifiAlarmController::class, 'choisirSon'])->name('wifi.alarme.son.choisir');
+        Route::delete('/wifi/alarme/son',         [WifiAlarmController::class, 'supprimerSon'])->name('wifi.alarme.son.supprimer');
+        Route::post('/wifi/alarme/reinitialiser', [WifiAlarmController::class, 'reinitialiser'])->name('wifi.alarme.reinitialiser');
+
+        // Portail Captif (Admin)
+        Route::get('/admin/portail', [PortailController::class, 'adminIndex'])->name('portail.admin');
+        Route::post('/admin/portail', [PortailController::class, 'adminSave'])->name('portail.admin.save');
+        Route::post('/admin/portail/reset', [PortailController::class, 'adminResetDefaults'])->name('portail.admin.reset');
+        Route::post('/admin/portail/configurer', [PortailController::class, 'configurerRouteur'])->name('portail.admin.configurer');
+        Route::get('/admin/portail/detecter-routeur', [PortailController::class, 'detecterRouteur'])->name('portail.admin.detecter');
+    });
+
+});
+
+/*
+|--------------------------------------------------------------------------
+| Portail Captif (Client - Pas de Auth)
+|--------------------------------------------------------------------------
+*/
+
+Route::get('/portail', [PortailController::class, 'login'])->name('portail.login');
+Route::get('/portail/dashboard', [PortailController::class, 'dashboard'])->name('portail.dashboard');
+Route::get('/api/portail/stats', [PortailController::class, 'apiStats'])->name('portail.api');
+
+/*
+|--------------------------------------------------------------------------
+| API pour les Agents Windows
+|--------------------------------------------------------------------------
+*/
+
+Route::prefix('api/agent')->group(function () {
+    Route::post('/handshake', [AgentController::class, 'handshake'])->middleware('throttle:30,1');
+    Route::post('/heartbeat', [AgentController::class, 'heartbeat']);
+    Route::post('/activer',   [AgentController::class, 'activer']);
+    Route::post('/message',   [AgentController::class, 'message']);
+    Route::post('/session/suspendre', [AgentController::class, 'suspendreSession']);
+    Route::post('/session/reprendre', [AgentController::class, 'reprendreSession']);
+    Route::post('/session/fermer',    [AgentController::class, 'fermerSession']);
+    Route::get('/commandes',  [AgentController::class, 'commandes']);
+    Route::post('/commandes/{commande}/confirmer', [AgentController::class, 'confirmerCommande']);
+    Route::get('/logo',       [AgentController::class, 'logo'])->name('agent.logo');
+});
+
+// Route pour servir les avatars sans dépendre du dossier public
+Route::get('/avatar/{user}', [AvatarController::class, 'show'])->name('avatar.show');
+
+/*
+|--------------------------------------------------------------------------
+| Authentification (Breeze)
+|--------------------------------------------------------------------------
+*/
+
+require __DIR__.'/auth.php';
+require __DIR__.'/agent_maj.php';
+--- END OF FILE: cyber-manager/routes/web.php ---
+
+--- START OF FILE: cyber-manager/app/Http/Controllers/Auth/AuthenticatedSessionController.php ---
+<?php
+
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Auth\LoginRequest;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cookie;
+use Illuminate\View\View;
+
+class AuthenticatedSessionController extends Controller
+{
+    public function create(): View
+    {
+        return view('auth.login');
+    }
+
+    public function store(LoginRequest $request): RedirectResponse
+    {
+        $request->authenticate();
+
+        $request->session()->regenerate();
+
+        // Mise à jour de l'historique de connexion (Étape 7)
+        $user = Auth::user();
+        $user->last_login_at = now();
+        $user->last_login_ip = $request->ip();
+        $user->save();
+
+        // Mémoriser le compte pour l'Étape 8 (sans le mot de passe)
+        $comptesRecents = json_decode($request->cookie('comptes_recents', '[]'), true);
+        if (!is_array($comptesRecents)) {
+            $comptesRecents = [];
+        }
+
+        // On retire l'ancien s'il existe déjà
+        $comptesRecents = array_values(array_filter($comptesRecents, fn($c) => ($c['email'] ?? '') !== $user->email));
+
+        // On ajoute le nouveau en haut de la liste
+        array_unshift($comptesRecents, [
+            'email'      => $user->email,
+            'name'       => $user->name,
+            'avatar_url' => $user->avatarUrl(),
+            'initiales'  => $user->initiales(),
+            'couleur'    => $user->couleurAvatar(),
+        ]);
+
+        // On garde maximum 3 comptes
+        $comptesRecents = array_slice($comptesRecents, 0, 3);
+
+        // On crée le cookie pour 1 an
+        Cookie::queue('comptes_recents', json_encode($comptesRecents), 60 * 24 * 365);
+
+        return redirect()->intended(route('dashboard', absolute: false));
+    }
+
+    public function destroy(Request $request): RedirectResponse
+    {
+        Auth::guard('web')->logout();
+
+        $request->session()->invalidate();
+
+        $request->session()->regenerateToken();
+
+        return redirect('/');
+    }
+}
+--- END OF FILE: cyber-manager/app/Http/Controllers/Auth/AuthenticatedSessionController.php ---
+
+--- START OF FILE: cyber-manager/app/Http/Controllers/DashboardController.php ---
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\DashboardService;
+
+class DashboardController extends Controller
+{
+    public function __construct(
+        private DashboardService $dashboard,
+    ) {
+    }
+
+    public function index()
+    {
+        return view('dashboard', [
+            'stats' => $this->dashboard->getStats(),
+        ]);
+    }
+}
+--- END OF FILE: cyber-manager/app/Http/Controllers/DashboardController.php ---
+
+--- START OF FILE: cyber-manager/app/Models/CyberSetting.php ---
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Storage;
+
+class CyberSetting extends Model
+{
+    protected $table = 'cyber_settings';
+    protected $fillable = ['cle', 'valeur'];
+
+    public const DEFAUTS = [
+        'nom_cyber'          => 'Cyber Manager',
+        'slogan'             => 'Gestion de cybercafé',
+        'nom_admin'          => '',
+        'couleur_principale' => '#7c3aed',
+        'logo_path'          => null,
+    ];
+
+    public static function tous(): array
+    {
+        try {
+            $lignes = static::query()->pluck('valeur', 'cle')->all();
+        } catch (\Throwable) {
+            $lignes = [];
+        }
+
+        $res = self::DEFAUTS;
+        foreach ($lignes as $cle => $val) {
+            if (array_key_exists($cle, $res)) {
+                $res[$cle] = $val ?? '';
+            }
+        }
+
+        if (trim((string) $res['nom_cyber']) === '') {
+            $res['nom_cyber'] = self::DEFAUTS['nom_cyber'];
+        }
+        if (!preg_match('/^#[0-9A-Fa-f]{6}$/', (string) $res['couleur_principale'])) {
+            $res['couleur_principale'] = self::DEFAUTS['couleur_principale'];
+        }
+        if ($res['logo_path'] === '') {
+            $res['logo_path'] = null;
+        }
+
+        return $res;
+    }
+
+    public static function definir(string $cle, ?string $valeur): void
+    {
+        static::updateOrCreate(['cle' => $cle], ['valeur' => $valeur]);
+    }
+
+    public static function logoChemin(): ?string
+    {
+        $p = self::tous()['logo_path'];
+        if (!$p || !Storage::disk('public')->exists($p)) {
+            return null;
+        }
+        return Storage::disk('public')->path($p);
+    }
+
+    public static function logoExiste(): bool
+    {
+        return self::logoChemin() !== null;
+    }
+
+    public static function logoVersion(): string
+    {
+        $chemin = self::logoChemin();
+        if ($chemin === null) {
+            return '';
+        }
+        return substr(md5($chemin . '|' . @filemtime($chemin) . '|' . @filesize($chemin)), 0, 12);
+    }
+
+    public static function brandingAgent(): array
+    {
+        $t = self::tous();
+        $version = self::logoVersion();
+
+        return [
+            'nom_cyber'    => $t['nom_cyber'],
+            'slogan'       => (string) $t['slogan'],
+            'couleur'      => $t['couleur_principale'],
+            'avec_logo'    => $version !== '',
+            'logo_version' => $version,
+        ];
+    }
+
+    // -----------------------------------------------------------------
+    // NOUVELLES MÉTHODES RÉSEAU
+    // -----------------------------------------------------------------
+
+    public static function reseau(string $cle, ?string $defaut = null): ?string
+    {
+        $valeur = static::query()->where('cle', $cle)->value('valeur');
+        if ($valeur !== null && $valeur !== '') {
+            return $valeur;
+        }
+        return $defaut;
+    }
+
+    public static function setReseau(string $cle, ?string $valeur): void
+    {
+        static::updateOrCreate(['cle' => $cle], ['valeur' => $valeur]);
+    }
+}
+--- END OF FILE: cyber-manager/app/Models/CyberSetting.php ---
+
+--- START OF FILE: cyber-manager/app/Http/Controllers/ParametresController.php ---
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\CyberSetting;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+
+class ParametresController extends Controller
+{
+    public function index()
+    {
+        return view('parametres.index', [
+            'p'           => CyberSetting::tous(),
+            'logo'        => CyberSetting::logoExiste(),
+            'logoVersion' => CyberSetting::logoVersion(),
+        ]);
+    }
+
+    public function update(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'nom_cyber'          => ['required', 'string', 'max:60'],
+            'slogan'             => ['nullable', 'string', 'max:80'],
+            'nom_admin'          => ['nullable', 'string', 'max:60'],
+            'couleur_principale' => ['required', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'logo'               => ['nullable', 'image', 'mimes:png,jpg,jpeg', 'max:2048',
+                                     'dimensions:min_width=64,min_height=64,max_width=4000,max_height=4000'],
+        ], [
+            'nom_cyber.required' => 'Le nom du cyber est obligatoire.',
+            'logo.image'         => 'Le logo doit être une image.',
+            'logo.mimes'         => 'Le logo doit être au format PNG ou JPG.',
+            'logo.max'           => 'Le logo ne doit pas dépasser 2 Mo.',
+            'logo.dimensions'    => 'Le logo doit mesurer au moins 64 × 64 px (et au plus 4000 × 4000 px).',
+        ]);
+
+        foreach (['nom_cyber', 'slogan', 'nom_admin', 'couleur_principale'] as $cle) {
+            CyberSetting::definir($cle, trim((string) ($data[$cle] ?? '')));
+        }
+
+        if ($request->hasFile('logo')) {
+            $ancien  = CyberSetting::tous()['logo_path'];
+            $fichier = $request->file('logo');
+            $ext     = strtolower($fichier->extension() ?: 'png');
+            $chemin  = $fichier->storeAs('logos', 'logo-' . now()->timestamp . '.' . $ext, 'public');
+
+            if ($chemin) {
+                CyberSetting::definir('logo_path', $chemin);
+                if ($ancien && $ancien !== $chemin) {
+                    Storage::disk('public')->delete($ancien);
+                }
+            }
+        }
+
+        return redirect()->route('parametres.index')->with('success', 'Paramètres enregistrés. Les postes se mettent à jour en quelques secondes.');
+    }
+
+    public function supprimerLogo(): RedirectResponse
+    {
+        $ancien = CyberSetting::tous()['logo_path'];
+        if ($ancien) {
+            Storage::disk('public')->delete($ancien);
+        }
+        CyberSetting::definir('logo_path', null);
+
+        return redirect()->route('parametres.index')->with('success', 'Logo supprimé.');
+    }
+}
+--- END OF FILE: cyber-manager/app/Http/Controllers/ParametresController.php ---
+
+--- START OF FILE: cyber-manager/resources/views/portail/admin/_reseau.blade.php ---
+<div x-show="tab === 'reseau'" x-cloak class="space-y-6" role="tabpanel">
+
+    {{-- CARTE 1 : ACCÈS ROUTEUR MIKROTIK --}}
+    <x-portail.carte titre="Liaison avec le routeur MikroTik" aide="Permet à Cyber Manager de piloter le Wi-Fi, couper les connexions expirées et rediriger les clients." icone="key">
+        <div class="space-y-4">
+
+            {{-- Bloc d'assistance intelligente Zéro Terminal --}}
+            <div class="rounded-xl border border-violet-200 bg-violet-50/80 p-4 text-xs text-slate-800 space-y-3 dark:border-violet-900/50 dark:bg-violet-950/30 dark:text-violet-200">
+                <div class="flex items-center justify-between">
+                    <p class="font-bold text-violet-950 dark:text-violet-100 text-sm flex items-center gap-1.5">
+                        <x-icone nom="wifi" class="h-4 w-4 text-violet-600" />
+                        Détection automatique de votre boîtier MikroTik
+                    </p>
+                    <button type="button" @click="scannerRouteur()" :disabled="detectionEnCours"
+                            class="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 font-bold text-white shadow hover:bg-violet-700 disabled:opacity-50">
+                        <span x-bind:class="detectionEnCours ? 'animate-spin inline-block' : 'inline-block'">
+                            <x-icone nom="refresh" class="h-3.5 w-3.5" />
+                        </span>
+                        <span x-text="detectionEnCours ? 'Scan en cours...' : '🔍 Détecter et tester mon routeur'"></span>
+                    </button>
+                </div>
+
+                <p class="leading-relaxed">
+                    Cliquez sur le bouton ci-dessus : Cyber Manager analyse votre câble ou réseau Wi-Fi, trouve l'adresse de votre boîtier et teste son port d'échange (8728).
+                </p>
+
+                <div x-show="detectionMessage" x-cloak
+                     :class="{
+                        'border-emerald-300 bg-emerald-50 text-emerald-800': detectionStatut === 'succes',
+                        'border-amber-300 bg-amber-50 text-amber-800': detectionStatut === 'avertissement',
+                        'border-rose-300 bg-rose-50 text-rose-800': detectionStatut === 'erreur',
+                        'border-violet-200 bg-white text-slate-700': detectionStatut === 'info'
+                     }"
+                     class="rounded-lg border p-2.5 font-medium transition">
+                    <span x-text="detectionMessage"></span>
+                </div>
+
+                {{-- Explications simples des identifiants demandés --}}
+                <div class="pt-2 border-t border-violet-200/60 dark:border-violet-900/40 text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
+                    <p><strong>Identifiant & Mot de passe :</strong> Ce sont les accès de connexion au logiciel <em>Winbox</em> de votre boîtier MikroTik (d'usine : utilisateur <code>admin</code>, mot de passe vide ou noté sur l'étiquette sous le boîtier).</p>
+                    <p>💡 <em>Si vous gérez exclusivement des ordinateurs fixes (PC) et aucun Wi-Fi, vous pouvez laisser ces champs vides.</em></p>
+                </div>
+            </div>
+
+            <label class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <input type="checkbox" name="efface_routeur" value="1" class="rounded border-slate-300 text-violet-600 focus:ring-violet-500">
+                <span>Désactiver le routeur (passer en mode réseau local autonome sans Wi-Fi).</span>
+            </label>
+
+            {{-- Champs de formulaire --}}
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div class="sm:col-span-2">
+                    <label for="mt-host" class="{{ $label }}">Adresse IP du boîtier MikroTik</label>
+                    <input id="mt-host" type="text" name="mikrotik_host"
+                           value="{{ old('mikrotik_host', $routeurConfig['host']) }}"
+                           placeholder="Ex : 192.168.88.1" inputmode="decimal" autocomplete="off" class="{{ $champ }} font-mono">
+                    <p class="mt-1 text-[11px] text-slate-500">Détecté automatiquement via le bouton ci-dessus ou votre passerelle réseau.</p>
+                </div>
+                <div>
+                    <label for="mt-port" class="{{ $label }}">Port API RouterOS</label>
+                    <input id="mt-port" type="number" name="mikrotik_port"
+                           value="{{ old('mikrotik_port', $routeurConfig['port'] ?: 8728) }}"
+                           min="1" max="65535" class="{{ $champ }} font-mono">
+                    <p class="mt-1 text-[11px] text-slate-500">Standard d'usine : 8728</p>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                    <label for="mt-user" class="{{ $label }}">Nom d'utilisateur Winbox</label>
+                    <input id="mt-user" type="text" name="mikrotik_user"
+                           value="{{ old('mikrotik_user', $routeurConfig['user'] ?: 'admin') }}" autocomplete="off" class="{{ $champ }}">
+                    <p class="mt-1 text-[11px] text-slate-500">Par défaut sur un matériel neuf : admin</p>
+                </div>
+                <div>
+                    <label for="mt-pass" class="{{ $label }}">Mot de passe Winbox</label>
+                    <input id="mt-pass" type="password" name="mikrotik_password" autocomplete="new-password"
+                           placeholder="{{ $routeurConfig['mot_de_passe_defini'] ? 'Mot de passe configuré (laisser vide pour conserver)' : 'Laisser vide si aucun mot de passe' }}"
+                           class="{{ $champ }}">
+                    <p class="mt-1 text-[11px] text-slate-500">Le mot de passe de votre routeur (neuf : vide)</p>
+                </div>
+            </div>
+        </div>
+    </x-portail.carte>
+
+    {{-- CARTE 2 : REDIRECTION DU SERVEUR SUR LE RÉSEAU --}}
+    <x-portail.carte titre="Adresse du serveur pour les téléphones" aide="Adresse utilisée par les clients pour charger la page de connexion avant d'accéder à Internet." icone="globe">
+        <div class="space-y-4">
+            <div>
+                <label for="f-domaine" class="{{ $label }}">Nom de domaine simplifié (facultatif)</label>
+                <div class="flex">
+                    <span class="inline-flex items-center rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 px-3 text-sm text-slate-500">http://</span>
+                    <input id="f-domaine" type="text" name="portail_domaine" x-model="form.portail_domaine" maxlength="100"
+                           placeholder="portail.cyber"
+                           autocomplete="off" autocapitalize="off" spellcheck="false" class="{{ $champ }} rounded-l-none font-mono">
+                </div>
+                <p class="mt-1 text-xs text-slate-500">Nom mémorisable écrit automatiquement dans le DNS du routeur (ex : portail.cyber).</p>
+            </div>
+
+            <div>
+                <span class="{{ $label }}">Adresse IP de cet ordinateur (Serveur)</span>
+                <input type="text" readonly value="{{ $ipServeur ?? 'Non détectée' }}"
+                       class="w-full rounded-lg border-slate-200 bg-slate-50 font-mono text-sm {{ $ipServeur ? 'text-slate-800' : 'text-rose-600' }}">
+                <details class="mt-2 text-xs text-slate-600 dark:text-slate-400" @if ($errors->has('portail_ip_serveur') || $ipManuelle) open @endif>
+                    <summary class="cursor-pointer font-semibold text-violet-700 hover:underline">Définir une adresse IP manuellement si plusieurs cartes réseau sont actives</summary>
+                    <div class="mt-2">
+                        <input type="text" name="portail_ip_serveur" value="{{ old('portail_ip_serveur', $ipManuelle) }}" inputmode="decimal"
+                               placeholder="Laisser vide pour la détection automatique" autocomplete="off" class="{{ $champ }} font-mono">
+                        <p class="mt-1">Renseignez ce champ uniquement si vous possédez plusieurs cartes réseau et souhaitez forcer l'IP visible des clients.</p>
+                    </div>
+                </details>
+            </div>
+
+            @if ($urlIp)
+                <div>
+                    <span class="{{ $label }}">Lien direct de redirection</span>
+                    <div class="flex gap-2">
+                        <input type="text" readonly value="{{ $urlIp }}" class="w-full rounded-lg border-slate-200 bg-slate-50 font-mono text-xs text-slate-700">
+                        <button type="button" @click="cmCopy(@js($urlIp))" class="{{ $bouton2 }} shrink-0 !px-3">
+                            <x-icone nom="copy" class="h-4 w-4" /> Copier
+                        </button>
+                    </div>
+                </div>
+            @endif
+        </div>
+    </x-portail.carte>
+
+    {{-- CARTE 3 : DÉPANNAGE ET RÉINITIALISATION ROUTEUR --}}
+    <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+        <h2 class="text-base font-bold text-slate-900 dark:text-white">Le portail ne s'affiche pas sur certains téléphones ?</h2>
+        <p class="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            Ce bouton recalcule l'adresse IP du PC, nettoie les règles obsolètes du routeur, autorise l'accès préalable (Walled Garden)
+            et redémarre le service HotSpot du boîtier.
+        </p>
+        <button type="submit" formaction="{{ route('portail.admin.configurer') }}" :disabled="envoi"
+                @click="if (! confirm('Synchroniser et redémarrer le HotSpot MikroTik ? Les clients connectés seront temporairement rafraîchis.')) $event.preventDefault()"
+                class="mt-3 inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 disabled:cursor-wait disabled:opacity-60">
+            <x-icone nom="refresh" class="h-4 w-4" /> Réinitialiser et redémarrer le HotSpot
+        </button>
+    </section>
+</div>
+--- END OF FILE: cyber-manager/resources/views/portail/admin/_reseau.blade.php ---
+
+--- START OF FILE: cyber-manager/app/Services/Moteur/ChoixPorts.php ---
+<?php
+
+namespace App\Services\Moteur;
+
+use App\Services\ReseauService;
+use InvalidArgumentException;
+use RuntimeException;
+
+/**
+ * Choix des ports du moteur, par TEST RÉEL (jamais de supposition).
+ *
+ * Un port est « libre » si :
+ *   1. personne n'y répond (tentative de connexion sur 127.0.0.1 et sur les adresses de ce PC) ;
+ *   2. on peut réellement y écouter.
+ * La deuxième vérification seule ne suffit pas sous Windows : l'écoute peut réussir sur un port déjà pris
+ * par un autre programme qui partage l'adresse.
+ */
+class ChoixPorts
+{
+    public const WORKERS_MIN = 2;
+    public const WORKERS_MAX = 8;
+
+    private const DELAI_SONDE_SECONDES = 0.3;
+    private const ESSAIS_PAR_PORT      = 20;
+
+    /** @param string[]|null $hotesSonde adresses à sonder pour un port HTTP (défaut : 127.0.0.1 + adresses de ce PC) */
+    public function __construct(private ?array $hotesSonde = null)
+    {
+    }
+
+    public function estLibre(int $port, string $hote = '0.0.0.0'): bool
+    {
+        if ($port < 1 || $port > 65535) {
+            return false;
+        }
+
+        foreach ($this->hotesAProber($hote) as $adresse) {
+            $client = @stream_socket_client("tcp://{$adresse}:{$port}", $errno, $errstr, self::DELAI_SONDE_SECONDES);
+            if ($client !== false) {
+                fclose($client);
+
+                return false;   // quelqu'un répond déjà
+            }
+        }
+
+        $serveur = @stream_socket_server("tcp://{$hote}:{$port}", $errno, $errstr);
+        if ($serveur === false) {
+            return false;
+        }
+        fclose($serveur);
+
+        return true;
+    }
+
+    /**
+     * Port HTTP : demandé (strict) sinon préféré, précédent, repli, puis un port choisi par le système.
+     *
+     * @param int[] $repli
+     * @return array{port:int, origine:string} origine : demande, prefere, precedent, repli ou systeme
+     */
+    public function choisirHttp(int $prefere, array $repli = [], ?int $precedent = null, ?int $impose = null): array
+    {
+        if ($impose !== null) {
+            if (!$this->estLibre($impose)) {
+                throw new RuntimeException("Le port HTTP {$impose} demandé est déjà occupé par un autre programme.");
+            }
+
+            return ['port' => $impose, 'origine' => 'demande'];
+        }
+
+        $candidats = [];
+        $ajouter = function (int $port, string $origine) use (&$candidats): void {
+            if ($port >= 1 && $port <= 65535 && !isset($candidats[$port])) {
+                $candidats[$port] = $origine;
+            }
+        };
+
+        $ajouter($prefere, 'prefere');
+        if ($precedent !== null) {
+            $ajouter($precedent, 'precedent');
+        }
+        foreach ($repli as $port) {
+            $ajouter((int) $port, 'repli');
+        }
+
+        foreach ($candidats as $port => $origine) {
+            if ($this->estLibre($port)) {
+                return ['port' => $port, 'origine' => $origine];
+            }
+        }
+
+        [$socket, $port] = $this->reserverPortSysteme('0.0.0.0');
+        fclose($socket);
+
+        return ['port' => $port, 'origine' => 'systeme'];
+    }
+
+    /**
+     * N ports FastCGI libres sur 127.0.0.1, distincts entre eux et de ceux à exclure.
+     * Les ports de la préparation précédente sont réutilisés s'ils sont encore libres.
+     *
+     * @param int[] $exclus
+     * @param int[] $precedents
+     * @return int[] triés par ordre croissant
+     */
+    public function choisirFastcgi(int $n, array $exclus = [], array $precedents = []): array
+    {
+        if ($n < 1) {
+            throw new InvalidArgumentException('Il faut au moins un port FastCGI.');
+        }
+
+        $exclus  = array_map('intval', $exclus);
+        $retenus = [];
+
+        foreach ($precedents as $port) {
+            $port = (int) $port;
+            if (count($retenus) >= $n) {
+                break;
+            }
+            if (in_array($port, $exclus, true) || in_array($port, $retenus, true)) {
+                continue;
+            }
+            if ($this->estLibre($port, '127.0.0.1')) {
+                $retenus[] = $port;
+            }
+        }
+
+        // Les sockets restent ouverts pendant le choix : le système ne peut pas nous donner deux fois le même port.
+        $reservations = [];
+        try {
+            $essais = 0;
+            while (count($retenus) < $n) {
+                if (++$essais > $n * self::ESSAIS_PAR_PORT) {
+                    throw new RuntimeException('Impossible de trouver assez de ports libres pour FastCGI.');
+                }
+
+                [$socket, $port] = $this->reserverPortSysteme('127.0.0.1');
+                $reservations[] = $socket;
+
+                if (in_array($port, $exclus, true) || in_array($port, $retenus, true)) {
+                    continue;
+                }
+                $retenus[] = $port;
+            }
+        } finally {
+            foreach ($reservations as $socket) {
+                fclose($socket);
+            }
+        }
+
+        sort($retenus);
+
+        return $retenus;
+    }
+
+    /** Nombre de processus php-cgi : cœurs du PC en mode automatique, sinon valeur choisie, toujours entre 2 et 8. */
+    public function nombreWorkers(bool $auto, int $manuel, ?int $coeurs = null): int
+    {
+        $n = $auto ? ($coeurs ?? self::coeursCpu()) : $manuel;
+
+        return max(self::WORKERS_MIN, min(self::WORKERS_MAX, $n));
+    }
+
+    public static function coeursCpu(): int
+    {
+        $n = (int) (getenv('NUMBER_OF_PROCESSORS') ?: 0);
+        if ($n > 0) {
+            return $n;
+        }
+
+        if (is_readable('/proc/cpuinfo')) {
+            $n = (int) preg_match_all('/^processor\s*:/m', (string) @file_get_contents('/proc/cpuinfo'));
+            if ($n > 0) {
+                return $n;
+            }
+        }
+
+        return self::WORKERS_MIN;
+    }
+
+    /** @return array{0:resource, 1:int} socket ouvert (à fermer par l'appelant) et son port */
+    private function reserverPortSysteme(string $hote): array
+    {
+        $socket = @stream_socket_server("tcp://{$hote}:0", $errno, $errstr);
+        if ($socket === false) {
+            throw new RuntimeException("Impossible d'ouvrir un port sur {$hote} : {$errstr}");
+        }
+
+        $nom  = (string) stream_socket_get_name($socket, false);
+        $port = (int) substr($nom, (int) strrpos($nom, ':') + 1);
+
+        return [$socket, $port];
+    }
+
+    /** @return string[] */
+    private function hotesAProber(string $hote): array
+    {
+        if ($hote !== '0.0.0.0') {
+            return [$hote];
+        }
+
+        $hotes = $this->hotesSonde ?? ReseauService::toutes();
+
+        return array_values(array_unique(array_merge(['127.0.0.1'], $hotes)));
+    }
+}
+--- END OF FILE: cyber-manager/app/Services/Moteur/ChoixPorts.php ---
+
+--- START OF FILE: cyber-manager/app/Services/ParametresMoteur.php ---
+<?php
+
+namespace App\Services;
+
+use App\Models\CyberSetting;
+use InvalidArgumentException;
+
+/**
+ * Réglages du moteur (Caddy + php-cgi), modifiables depuis l'interface. Même modèle que ParametresResilience :
+ * stockés dans cyber_settings (clés « moteur.* »), valeurs bornées.
+ */
+final class ParametresMoteur
+{
+    private const PREFIXE      = 'moteur.';
+    private const TTL_SECONDES = 5;
+    private const PORTS_MAX    = 12;
+
+    /** @var array<string, array{type:string, defaut:mixed, min?:int, max?:int}> */
+    public const DEFINITIONS = [
+        'port_http_prefere' => ['type' => 'entier',  'defaut' => 80,                       'min' => 1, 'max' => 65535],
+        'ports_http_repli'  => ['type' => 'ports',   'defaut' => [8080, 8000, 8081, 8888]],
+        'workers_auto'      => ['type' => 'booleen', 'defaut' => true],
+        'workers_nombre'    => ['type' => 'entier',  'defaut' => 4,                        'min' => 2, 'max' => 8],
+    ];
+
+    private static ?array $memo = null;
+    private static int $memoAt  = 0;
+
+    /** @return array<string, mixed> */
+    public static function tous(): array
+    {
+        if (self::$memo !== null && (time() - self::$memoAt) < self::TTL_SECONDES) {
+            return self::$memo;
+        }
+
+        $brut = [];
+        try {
+            $brut = CyberSetting::query()
+                ->where('cle', 'like', self::PREFIXE . '%')
+                ->pluck('valeur', 'cle')
+                ->all();
+        } catch (\Throwable) {
+            // table absente (avant migration) : valeurs par défaut
+        }
+
+        $res = [];
+        foreach (self::DEFINITIONS as $cle => $def) {
+            $res[$cle] = self::normaliser($def, $brut[self::PREFIXE . $cle] ?? null);
+        }
+
+        self::$memo   = $res;
+        self::$memoAt = time();
+
+        return $res;
+    }
+
+    public static function get(string $cle): mixed
+    {
+        return self::tous()[$cle] ?? (self::DEFINITIONS[$cle]['defaut'] ?? null);
+    }
+
+    /** @param mixed $valeur pour « ports_http_repli » : tableau ou texte « 8080, 8000 » (saisie stricte : tout port invalide est refusé) */
+    public static function definir(string $cle, mixed $valeur): void
+    {
+        $def = self::DEFINITIONS[$cle] ?? throw new InvalidArgumentException("Réglage inconnu : {$cle}");
+
+        if ($def['type'] === 'ports') {
+            $texte = is_array($valeur) ? implode(',', $valeur) : (string) $valeur;
+            $liste = self::listePorts($texte, true);
+            if ($liste === []) {
+                throw new InvalidArgumentException('Indiquez au moins un port de repli.');
+            }
+            CyberSetting::definir(self::PREFIXE . $cle, implode(',', $liste));
+            self::oublier();
+
+            return;
+        }
+
+        $propre = self::normaliser($def, is_bool($valeur) ? ($valeur ? '1' : '0') : (string) $valeur);
+
+        CyberSetting::definir(self::PREFIXE . $cle, is_bool($propre) ? ($propre ? '1' : '0') : (string) $propre);
+        self::oublier();
+    }
+
+    /** Vide le cache du processus (après une modification, et dans les tests). */
+    public static function oublier(): void
+    {
+        self::$memo   = null;
+        self::$memoAt = 0;
+    }
+
+    private static function normaliser(array $def, mixed $valeur): mixed
+    {
+        if ($valeur === null || $valeur === '') {
+            return $def['defaut'];
+        }
+
+        return match ($def['type']) {
+            'ports'   => self::listePorts((string) $valeur, false) ?: $def['defaut'],
+            'booleen' => in_array(strtolower((string) $valeur), ['1', 'true', 'oui', 'on', 'yes'], true),
+            default   => max($def['min'], min($def['max'], (int) $valeur)),
+        };
+    }
+
+    /**
+     * @return int[] ports valides, sans doublon, dans l'ordre saisi
+     * @throws InvalidArgumentException en mode strict si un élément est invalide ou si la liste est trop longue
+     */
+    private static function listePorts(string $texte, bool $strict): array
+    {
+        $morceaux = preg_split('/[\s,;]+/', trim($texte), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+        $ports = [];
+        foreach ($morceaux as $morceau) {
+            $valide = ctype_digit($morceau) && (int) $morceau >= 1 && (int) $morceau <= 65535;
+            if (!$valide) {
+                if ($strict) {
+                    throw new InvalidArgumentException("Port invalide : « {$morceau} » (entier entre 1 et 65535).");
+                }
+                continue;
+            }
+            $ports[(int) $morceau] = true;
+        }
+
+        $ports = array_keys($ports);
+        if ($strict && count($ports) > self::PORTS_MAX) {
+            throw new InvalidArgumentException('Trop de ports de repli (' . self::PORTS_MAX . ' au maximum).');
+        }
+
+        return array_slice($ports, 0, self::PORTS_MAX);
+    }
+
+    // ---- Accesseurs typés ----------------------------------------------------
+
+    public static function portHttpPrefere(): int { return (int) self::get('port_http_prefere'); }
+
+    /** @return int[] */
+    public static function portsHttpRepli(): array { return array_map('intval', (array) self::get('ports_http_repli')); }
+
+    public static function workersAuto(): bool { return (bool) self::get('workers_auto'); }
+
+    public static function workersNombre(): int { return (int) self::get('workers_nombre'); }
+}
+--- END OF FILE: cyber-manager/app/Services/ParametresMoteur.php ---
+
+--- START OF FILE: cyber-manager-server/CyberManager.Server.Setup/DetectionXampp.cs ---
+using System.Diagnostics;
+using System.ServiceProcess;
+using Microsoft.Win32;
+
+namespace CyberManager.Server.Setup;
+
+/// <summary>
+/// Détecte un ancien XAMPP (Règle 3 : « serveur avec un ancien XAMPP présent ») : dossiers sur tous les disques fixes,
+/// chemins lus dans les services Windows (XAMPP peut être en E:\xampp), processus actifs, et bases contenant cyber_sessions.
+/// Lecture seule : rien n'est jamais arrêté ni modifié ici.
+/// </summary>
+internal static class DetectionXampp
+{
+    private const string TableSignature = "cyber_sessions";
+
+    public static InfoXampp Detecter()
+    {
+        var info = new InfoXampp();
+
+        var racines = new List<string>();
+        foreach (var d in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (d.DriveType == DriveType.Fixed && d.IsReady) racines.Add(Path.Combine(d.RootDirectory.FullName, "xampp"));
+            }
+            catch
+            {
+                // lecteur illisible
+            }
+        }
+
+        racines.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "xampp"));
+        racines.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "xampp"));
+
+        var noms = new List<string>();
+        info.Services = LireServices(noms);
+        racines.AddRange(RacinesDepuisServices(noms));
+
+        foreach (var racine in racines.Select(r => r.TrimEnd('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var inst = Analyser(racine);
+            if (inst != null) info.Installations.Add(inst);
+        }
+
+        foreach (var nom in new[] { "httpd", "mysqld", "mariadbd", "xampp-control" })
+        {
+            foreach (var p in Process.GetProcessesByName(nom))
+            {
+                using (p)
+                {
+                    info.Processus.Add($"{p.ProcessName} (PID {p.Id})");
+                }
+            }
+        }
+
+        info.ApacheActif = info.Processus.Any(p => p.StartsWith("httpd", StringComparison.Ordinal))
+                           || info.Services.Any(s => s.Nom.StartsWith("Apache", StringComparison.OrdinalIgnoreCase) && s.Etat == "Running");
+        info.MysqlActif = info.Processus.Any(p => p.StartsWith("mysqld", StringComparison.Ordinal) || p.StartsWith("mariadbd", StringComparison.Ordinal))
+                          || info.Services.Any(s => !s.Nom.StartsWith("Apache", StringComparison.OrdinalIgnoreCase) && s.Etat == "Running");
+
+        var portsMysql = info.Installations.Select(i => i.PortMysql ?? 3306).Append(3306).Distinct();
+        info.MysqlEnEcoute = portsMysql.Any(SondePort.EstEnEcoute);
+
+        info.Detecte = info.Installations.Count > 0;
+        return info;
+    }
+
+    private static InstallationXampp? Analyser(string racine)
+    {
+        if (!Directory.Exists(racine)) return null;
+
+        var apache = File.Exists(Path.Combine(racine, "apache", "bin", "httpd.exe"));
+        var mysql = File.Exists(Path.Combine(racine, "mysql", "bin", "mysqld.exe"));
+        if (!apache && !mysql && !File.Exists(Path.Combine(racine, "xampp-control.exe"))) return null;
+
+        var (port, donnees) = LireMyIni(racine);
+        donnees ??= Path.Combine(racine, "mysql", "data");
+
+        var inst = new InstallationXampp
+        {
+            Chemin = racine,
+            Apache = apache,
+            Mysql = mysql,
+            PortMysql = port ?? 3306,
+            DossierDonnees = Directory.Exists(donnees) ? donnees : null
+        };
+
+        if (inst.DossierDonnees != null)
+        {
+            try
+            {
+                foreach (var dossier in Directory.GetDirectories(inst.DossierDonnees))
+                {
+                    if (File.Exists(Path.Combine(dossier, TableSignature + ".ibd"))
+                        || File.Exists(Path.Combine(dossier, TableSignature + ".frm")))
+                    {
+                        inst.BasesCyber.Add(Path.GetFileName(dossier));
+                    }
+                }
+            }
+            catch
+            {
+                // dossier de données illisible : pas de base candidate
+            }
+        }
+
+        return inst;
+    }
+
+    /// <summary>Lit port= et datadir= dans la section [mysqld] de my.ini.</summary>
+    private static (int? Port, string? Donnees) LireMyIni(string racine)
+    {
+        int? port = null;
+        string? donnees = null;
+
+        try
+        {
+            var fichier = Path.Combine(racine, "mysql", "bin", "my.ini");
+            if (!File.Exists(fichier)) return (null, null);
+
+            var dansMysqld = false;
+            foreach (var brute in File.ReadLines(fichier))
+            {
+                var ligne = brute.Trim();
+                if (ligne.Length == 0 || ligne[0] is '#' or ';') continue;
+
+                if (ligne[0] == '[')
+                {
+                    dansMysqld = ligne.Equals("[mysqld]", StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+
+                if (!dansMysqld) continue;
+
+                var egal = ligne.IndexOf('=');
+                if (egal <= 0) continue;
+
+                var cle = ligne[..egal].Trim().ToLowerInvariant();
+                var valeur = ligne[(egal + 1)..].Trim().Trim('"');
+
+                if (cle == "port" && port == null && int.TryParse(valeur, out var p)) port = p;
+                if (cle == "datadir" && donnees == null) donnees = valeur.Replace('/', '\\');
+            }
+        }
+        catch
+        {
+            // my.ini illisible : valeurs par défaut
+        }
+
+        return (port, donnees);
+    }
+
+    private static List<ServiceDetecte> LireServices(List<string> noms)
+    {
+        var res = new List<ServiceDetecte>();
+
+        try
+        {
+            foreach (var s in ServiceController.GetServices())
+            {
+                using (s)
+                {
+                    var n = s.ServiceName.ToLowerInvariant();
+                    if (n.StartsWith("apache", StringComparison.Ordinal) || n.StartsWith("mysql", StringComparison.Ordinal) || n.Contains("mariadb"))
+                    {
+                        res.Add(new ServiceDetecte { Nom = s.ServiceName, Etat = s.Status.ToString() });
+                        noms.Add(s.ServiceName);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // liste des services illisible
+        }
+
+        return res;
+    }
+
+    /// <summary>ImagePath d'un service Apache/MySQL : « "E:\xampp\apache\bin\httpd.exe" -k runservice » → E:\xampp.</summary>
+    private static IEnumerable<string> RacinesDepuisServices(IEnumerable<string> noms)
+    {
+        foreach (var nom in noms)
+        {
+            string? image = null;
+
+            try
+            {
+                using var cle = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + nom);
+                image = cle?.GetValue("ImagePath") as string;
+            }
+            catch
+            {
+                // clé inaccessible
+            }
+
+            if (string.IsNullOrWhiteSpace(image)) continue;
+
+            image = image.Trim().TrimStart('"');
+
+            foreach (var marqueur in new[] { @"\apache\bin", @"\mysql\bin" })
+            {
+                var i = image.IndexOf(marqueur, StringComparison.OrdinalIgnoreCase);
+                if (i > 0)
+                {
+                    yield return image[..i];
+                    break;
+                }
+            }
+        }
+    }
+}
+--- END OF FILE: cyber-manager-server/CyberManager.Server.Setup/DetectionXampp.cs ---
+
+--- START OF FILE: cyber-manager/app/Http/Controllers/PosteController.php ---
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Poste;
+use App\Models\PosteCommande;
+use App\Models\PosteMessage;
+use App\Models\Session;
+use App\Models\TarifRaccourci;
+use App\Services\AccesInternetService;
+use App\Services\PosteSessionService;
+use App\Services\TarifService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
+use App\Support\SessionTransparence;
+
+class PosteController extends Controller
+{
+    private const ACTIONS = [
+        'demarrer'    => ['label' => 'Démarrer',     'couleur' => 'vert',  'modal' => true],
+        'debloquer'   => ['label' => 'Débloquer',    'couleur' => 'bleu'],
+        'fermer'      => ['label' => 'Fermer',       'couleur' => 'rouge', 'confirm' => 'Fermer la session ? Le montant sera calculé.'],
+        'suspendre'   => ['label' => 'Suspendre',    'couleur' => 'ambre', 'confirm' => 'Suspendre la session ?'],
+        'reprendre'   => ['label' => 'Reprendre',    'couleur' => 'vert'],
+        'verrouiller' => ['label' => 'Verrouiller',  'couleur' => 'gris',  'confirm' => 'Verrouiller le poste ?'],
+        'recharger'   => ['label' => 'Recharger',    'couleur' => 'ambre', 'modal' => true],
+        'desactiver'  => ['label' => 'Désactiver',   'couleur' => 'gris',  'confirm' => 'Désactiver ce poste ?'],
+        'activer'     => ['label' => 'Activer',      'couleur' => 'vert'],
+        'arreter'     => ['label' => 'Arrêter',      'couleur' => 'rouge', 'confirm' => "Éteindre le PC ?"],
+    ];
+
+    public function __construct(private PosteSessionService $sessions, private AccesInternetService $internet) {}
+
+    public function index()
+    {
+        $tarif = app(TarifService::class)->tarifStandard();
+
+        return view('postes.index', [
+            'postes' => $this->tousLesPostes(),
+            'tarifs' => $tarif->raccourcis()->get(),
+            'tarif_minute' => $tarif->montant_par_minute,
+            'tarif_min' => $tarif->montant_minimum,
+            'tarif_arrondi' => [
+                'actif' => (bool) $tarif->arrondi_actif,
+                'unite' => (int) $tarif->unite_arrondi,
+                'seuil' => (int) $tarif->seuil_arrondi,
+            ],
+        ]);
+    }
+
+    public function etat(): JsonResponse
+    {
+        $this->internet->reconcilierTous();
+        return response()->json(['ok' => true, 'postes' => $this->tousLesPostes()]);
+    }
+
+    public function chat(Request $request, Poste $poste): JsonResponse
+    {
+        $apres = (int) $request->query('apres', 0);
+        $messages = $poste->messages()->where('id', '>', $apres)->orderBy('id')->limit(100)->get(['id', 'sens', 'contenu', 'created_at', 'lu_at']);
+
+        $nonLus = $messages->where('sens', PosteMessage::SENS_CLIENT)->whereNull('lu_at')->pluck('id');
+        if ($nonLus->isNotEmpty()) PosteMessage::whereIn('id', $nonLus)->update(['lu_at' => now()]);
+
+        return response()->json([
+            'ok'       => true,
+            'messages' => $messages->map(fn ($m) => ['id' => $m->id, 'sens' => $m->sens, 'contenu' => $m->contenu, 'heure' => $m->created_at?->format('H:i')])->values(),
+        ]);
+    }
+
+    public function demarrer(Request $request, Poste $poste)
+    {
+        $data = $request->validate([
+            'type'          => ['required', 'in:forfait,postpaye'],
+            'duree_minutes' => ['required_if:type,forfait', 'nullable', 'integer', 'min:1', 'max:1440'],
+        ]);
+
+        if ($poste->etatAffiche() !== Poste::ETAT_DISPONIBLE && $poste->etatAffiche() !== Poste::ETAT_DESACTIVE) {
+            return $this->echec($request, "Le poste n'est pas disponible.");
+        }
+
+        if ($data['type'] === 'forfait') {
+            try {
+                $tarif   = app(TarifService::class)->tarifStandard();
+                $pm      = max(1, (int) $tarif->montant_par_minute);
+                $minimum = (int) $tarif->montant_minimum;
+                $dureeMin = (int) ceil($minimum / $pm);
+
+                if ($minimum > 0 && (int) $data['duree_minutes'] < $dureeMin) {
+                    return $this->echec($request, "Première activation : minimum {$minimum} Ar ({$dureeMin} min).");
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        $duree = $data['type'] === 'forfait' ? (int) $data['duree_minutes'] : null;
+        $session = $this->sessions->creerSession($poste, $data['type'], $duree);
+        $reseau  = $this->internet->autoriser($poste);
+
+        PosteMessage::where('poste_id', $poste->id)->delete();
+
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'demarrer', 'payload' => ['session_id' => $session->id, 'duree_minutes' => $duree, 'type' => $data['type']]]);
+        $poste->update(['etat' => Poste::ETAT_OCCUPE]);
+
+        return $this->ok($request, "Poste {$poste->nom_poste} démarré." . $this->avertissementReseau($reseau));
+    }
+
+    public function debloquer(Request $request, Poste $poste)
+    {
+        if (!$poste->sessionActive()) $this->sessions->creerSession($poste, 'libre', null);
+        $this->sessions->reprendre($poste);
+        $reseau = $this->internet->autoriser($poste);
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'debloquer']);
+        return $this->ok($request, "Poste {$poste->nom_poste} débloqué." . $this->avertissementReseau($reseau));
+    }
+
+    public function fermer(Request $request, Poste $poste)
+    {
+        $session = $this->terminer($poste, 'admin');
+        if ($session === null) return $this->echec($request, 'Aucune session active à fermer.');
+
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'verrouiller']);
+        $poste->update(['etat' => Poste::ETAT_DESACTIVE]);
+
+        $montant = ($session->mode_facturation ?? 'forfait') === 'libre' ? '' : ' Montant : ' . number_format((int) $session->montant_total, 0, ',', ' ') . ' Ar.';
+        return $this->ok($request, "Session de {$poste->nom_poste} fermée.{$montant}");
+    }
+
+    public function suspendre(Request $request, Poste $poste)
+    {
+        $ok = DB::transaction(function () use ($poste) {
+            $p = Poste::whereKey($poste->id)->lockForUpdate()->first();
+            return $p !== null && $this->sessions->suspendre($p);
+        });
+
+        if (!$ok) return $this->echec($request, 'Aucune session active.');
+        $reseau = $this->internet->couper($poste);
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'suspendre']);
+        return $this->ok($request, "Session suspendue." . $this->avertissementReseau($reseau, 'coupé'));
+    }
+
+    public function reprendre(Request $request, Poste $poste)
+    {
+        if (!$this->sessions->reprendre($poste)) return $this->echec($request, 'Aucune session à reprendre.');
+        $reseau = $this->internet->autoriser($poste);
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'reprendre']);
+        return $this->ok($request, "Session reprise." . $this->avertissementReseau($reseau));
+    }
+
+    public function verrouiller(Request $request, Poste $poste)
+    {
+        if (!$poste->sessionActive()) return $this->echec($request, 'Aucune session active.');
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'verrouiller']);
+        $poste->update(['etat' => Poste::ETAT_VERROUILLE]);
+        return $this->ok($request, "Poste verrouillé.");
+    }
+
+    public function desactiver(Request $request, Poste $poste)
+    {
+        if ($poste->etatAffiche() === Poste::ETAT_OCCUPE) return $this->echec($request, "Impossible de désactiver un poste en cours d'utilisation.");
+        $this->terminer($poste, 'desactivation');
+        PosteMessage::where('poste_id', $poste->id)->delete();
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'desactiver']);
+        $poste->update(['etat' => Poste::ETAT_DESACTIVE]);
+        return $this->ok($request, "Poste désactivé.");
+    }
+
+    public function activer(Request $request, Poste $poste)
+    {
+        if ($poste->etat === Poste::ETAT_DESACTIVE) {
+            $poste->update(['etat' => Poste::ETAT_DISPONIBLE]);
+            PosteMessage::where('poste_id', $poste->id)->delete();
+            PosteCommande::create(['poste_id' => $poste->id, 'type' => 'verrouiller']);
+            return $this->ok($request, "Poste activé.");
+        }
+        return $this->echec($request, "Le poste n'est pas désactivé.");
+    }
+
+    public function arreter(Request $request, Poste $poste)
+    {
+        $this->terminer($poste, 'arret');
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'arreter']);
+        $poste->update(['etat' => Poste::ETAT_DESACTIVE]);
+        return $this->ok($request, "Commande d'arrêt envoyée.");
+    }
+
+    public function recharger(Request $request, Poste $poste)
+    {
+        $data = $request->validate(['minutes' => ['required', 'integer', 'min:1', 'max:1440']]);
+
+        $resultat = DB::transaction(function () use ($poste, $data) {
+            $p       = Poste::whereKey($poste->id)->lockForUpdate()->first();
+            $session = $p?->sessionActive();
+
+            if ($session === null) return 'aucune';
+            if (($session->mode_facturation ?? 'forfait') !== 'forfait') return 'non_forfait';
+
+            $nouvelleDuree = (int) $session->duree_prevue + $data['minutes'];
+            $session->update([
+                'date_heure_fin_prevue' => $session->date_heure_fin_prevue->copy()->addMinutes($data['minutes']),
+                'duree_prevue' => $nouvelleDuree,
+            ]);
+            return $nouvelleDuree;
+        });
+
+        if ($resultat === 'aucune') return $this->echec($request, 'Aucune session active.');
+        if ($resultat === 'non_forfait') return $this->echec($request, "Seul un forfait peut être rechargé.");
+
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'recharger', 'payload' => ['minutes_ajoutees' => (int) $data['minutes']]]);
+        return $this->ok($request, "{$data['minutes']} min ajoutées (forfait : {$resultat} min).");
+    }
+
+    public function envoyerMessage(Request $request, Poste $poste)
+    {
+        if (!$poste->estEnLigne()) {
+            return $this->echec($request, "Impossible d'envoyer un message : le poste est hors-ligne.");
+        }
+
+        $data = $request->validate(['message' => ['required', 'string', 'max:500']]);
+        $m = PosteMessage::create(['poste_id' => $poste->id, 'sens' => PosteMessage::SENS_ADMIN, 'contenu' => $data['message']]);
+        PosteCommande::create(['poste_id' => $poste->id, 'type' => 'message', 'payload' => ['message' => $data['message']]]);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'ok'      => true,
+                'message' => 'Message envoyé.',
+                'id'      => $m->id,
+                'heure'   => $m->created_at?->format('H:i'),
+            ]);
+        }
+        return back()->with('success', 'Message envoyé.');
+    }
+
+    public function ajouterRaccourci(Request $request): JsonResponse
+    {
+        $data = $request->validate(['montant' => ['required', 'integer', 'min:1', 'max:10000000']]);
+
+        try {
+            $tarif = app(TarifService::class)->tarifStandard();
+        } catch (\Throwable) {
+            return response()->json(['ok' => false, 'message' => 'Aucun tarif configuré.'], 422);
+        }
+
+        $montant = (int) $data['montant'];
+        $pm      = (int) $tarif->montant_par_minute;
+
+        if ($pm <= 0) return response()->json(['ok' => false, 'message' => 'Prix par minute invalide.'], 422);
+        if ($tarif->montant_minimum > 0 && $montant < $tarif->montant_minimum) {
+            return response()->json(['ok' => false, 'message' => "Montant trop faible : le minimum est de {$tarif->montant_minimum} Ar."], 422);
+        }
+
+        $duree = (int) round($montant / $pm);
+        if ($duree < 1) return response()->json(['ok' => false, 'message' => 'Durée invalide.'], 422);
+
+        $existe = $tarif->raccourcis()
+            ->where(fn ($q) => $q->where('montant', $montant)->orWhere('duree', $duree))
+            ->exists();
+        if ($existe) {
+            return response()->json(['ok' => false, 'message' => 'Une recharge identique (même montant ou même durée) existe déjà dans le tableau.'], 422);
+        }
+
+        $r = new TarifRaccourci();
+        $r->forceFill(['tarif_id' => $tarif->id, 'montant' => $montant, 'duree' => $duree, 'ordre' => 0])->save();
+
+        return response()->json(['ok' => true, 'id' => $r->id, 'montant' => $montant, 'duree' => $duree]);
+    }
+
+    public function supprimerRaccourci(Request $request, int $id): JsonResponse
+    {
+        $r = TarifRaccourci::find($id);
+        if ($r === null) return response()->json(['ok' => true]);
+
+        $r->delete();
+        return response()->json(['ok' => true]);
+    }
+
+    private function tousLesPostes(): array
+    {
+        return Poste::orderBy('nom_poste')
+            ->withCount(['messages as non_lus' => fn ($q) => $q->where('sens', PosteMessage::SENS_CLIENT)->whereNull('lu_at')])
+            ->get()->map(fn (Poste $p) => $this->donnees($p))->values()->all();
+    }
+
+    private function donnees(Poste $p): array
+    {
+        $etat = $p->etatAffiche();
+        $s    = $p->sessionActive();
+        if (!$s && $etat === Poste::ETAT_DESACTIVE) $s = $p->sessions()->latest()->first();
+
+        $session = null;
+        $estChatActif = ($etat === Poste::ETAT_OCCUPE || ($etat === Poste::ETAT_DESACTIVE && $s !== null));
+
+        if ($s) {
+            $mode    = $s->mode_facturation ?: 'forfait';
+            $ecoule  = (int) $s->secondesConsommees();
+            $prevue  = (int) $s->duree_prevue;
+            $restant = ($mode === 'forfait' && $prevue > 0) ? max(0, $prevue * 60 - $ecoule) : null;
+
+            $forfaitTotal = 0;
+            if ($mode === 'forfait') {
+                $tarif = app(\App\Services\TarifService::class)->tarifStandard();
+                $forfaitTotal = app(\App\Services\TarifService::class)->montantPourMinutes($prevue, $tarif);
+            }
+
+            $session = [
+                'id'         => $s->id,
+                'mode'       => $mode,
+                'etat'       => $s->etat,
+                'debut'      => $s->date_heure_debut?->format('H:i:s'),
+                'debut_iso'  => $s->date_heure_debut?->toIso8601String(),
+                'ecoule_s'   => $ecoule,
+                'restant_s'  => $restant,
+                'duree_min'  => $prevue ?: null,
+                'forfait_total' => $forfaitTotal,
+                'montant'    => $mode === 'libre' ? 0 : ($s->etat === 'terminee' ? (int) $s->montant_total : $this->sessions->montant($s, $ecoule)),
+                'pause'      => SessionTransparence::pour($s),
+            ];
+        }
+
+        return [
+            'id'       => $p->id,
+            'nom'      => $p->nom_poste,
+            'etat'     => $etat,
+            'ip'       => $p->adresse_ip,
+            'mac'      => $p->adresse_mac,
+            'version'  => $p->agent_version,
+            'session'  => $session,
+            'non_lus'  => $estChatActif ? (int) ($p->non_lus ?? 0) : 0,
+            'internet' => $p->internet_etat,
+            'actions'  => $this->actionsPour($etat, $s !== null, $session['mode'] ?? null),
+        ];
+    }
+
+    private function actionsPour(string $etat, bool $aSession, ?string $modeSession = null): array
+    {
+        $cles = match ($etat) {
+            Poste::ETAT_DISPONIBLE => ['demarrer', 'debloquer', 'desactiver', 'arreter'],
+            Poste::ETAT_OCCUPE     => ['fermer', 'suspendre', 'verrouiller', 'recharger', 'arreter'],
+            Poste::ETAT_SUSPENDU   => ['reprendre', 'fermer', 'desactiver', 'arreter'],
+            Poste::ETAT_VERROUILLE => $aSession ? ['debloquer', 'fermer', 'recharger', 'desactiver', 'arreter'] : ['debloquer', 'desactiver', 'arreter'],
+            // Si hors-ligne mais avec une session en cours/gelée, on permet de la fermer manuellement
+            Poste::ETAT_HORS_LIGNE => $aSession ? ['fermer'] : [],
+            Poste::ETAT_DESACTIVE  => ['activer'],
+            default                => [],
+        };
+
+        if ($modeSession !== 'forfait') $cles = array_values(array_diff($cles, ['recharger']));
+        return array_map(fn (string $cle) => ['cle' => $cle] + self::ACTIONS[$cle], $cles);
+    }
+
+    private function terminer(Poste $poste, string $motif): ?Session
+    {
+        $arret = $poste->estEnLigne() ? null : $poste->dernier_heartbeat;
+        $session = DB::transaction(function () use ($poste, $motif, $arret) {
+            $p = Poste::whereKey($poste->id)->lockForUpdate()->first();
+            return $p !== null ? $this->sessions->cloturer($p, $motif, $arret) : null;
+        });
+        $this->internet->couper($poste);
+        return $session;
+    }
+
+    private function avertissementReseau(?bool $reseau, string $verbe = 'activé'): string
+    {
+        return $reseau === false ? " Attention : Internet n'a pas pu être {$verbe}." : '';
+    }
+
+    private function ok(Request $request, string $message)
+    {
+        return $request->expectsJson() ? response()->json(['ok' => true, 'message' => $message]) : back()->with('success', $message);
+    }
+
+    private function echec(Request $request, string $message)
+    {
+        return $request->expectsJson() ? response()->json(['ok' => false, 'message' => $message], 422) : back()->with('error', $message);
+    }
+}
+--- END OF FILE: cyber-manager/app/Http/Controllers/PosteController.php ---
+
+--- START OF FILE: cyber-manager/resources/views/postes/index.blade.php ---
+@extends('layouts.cyber-manager', ['title' => 'Postes — Cyber Manager'])
+
+@section('content')
+<style>
+    /* Modales & Overlays */
+    .cm-overlay { position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .cm-backdrop { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: rgba(15, 23, 42, .6); }
+    .cm-confirm { position: relative; width: 100%; max-width: 22rem; background: #fff; border-radius: 14px; padding: 22px 20px; text-align: center; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, .35); }
+    .cm-confirm h3 { font-size: 16px; font-weight: 700; color: #0f172a; margin-bottom: 8px; }
+    .cm-confirm p { font-size: 13px; color: #64748b; margin-bottom: 20px; }
+    .cm-bascule { border: 1px solid #6366f1; background: #eef2ff; color: #4338ca; border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s; white-space: nowrap; }
+    .cm-bascule:hover { background: #4f46e5; color: #fff; border-color: #4f46e5; }
+    .cm-err { color: #dc2626; font-size: 14px; font-weight: 700; margin-top: 8px; line-height: 1.3; }
+    .cm-num { width: 5.5rem; max-width: 100%; }
+    .cm-table-wrap { max-height: 13rem; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+    .cm-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 14px; }
+    .cm-table th { position: sticky; top: 0; background: #f1f5f9; text-align: left; padding: 8px; font-size: 12px; border-bottom: 1px solid #e2e8f0; }
+    .cm-table td { padding: 8px; border-bottom: 1px solid #f1f5f9; white-space: nowrap; }
+
+    /* Layout Postes Stable & Résistant */
+    .cm-postes-container {
+        display: flex;
+        flex-direction: row;
+        gap: 1.25rem;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        align-items: stretch;
+    }
+    @media (max-width: 1024px) {
+        .cm-postes-container {
+            flex-direction: column;
+        }
+    }
+    .cm-postes-aside {
+        width: 20rem;
+        min-width: 20rem;
+        max-width: 20rem;
+        flex-shrink: 0;
+    }
+    @media (max-width: 1024px) {
+        .cm-postes-aside {
+            width: 100%;
+            min-width: 100%;
+            max-width: 100%;
+        }
+    }
+    .cm-postes-main {
+        flex: 1 1 0%;
+        min-width: 0;
+        width: 100%;
+    }
+    .cm-details-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+        gap: 1.5rem;
+        padding: 1.5rem;
+    }
+    @media (max-width: 1120px) {
+        .cm-details-grid {
+            grid-template-columns: 1fr;
+            gap: 1.25rem;
+        }
+    }
+    .cm-info-row {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        margin-bottom: 0.5rem;
+    }
+    .cm-info-label {
+        width: 9.5rem;
+        min-width: 9.5rem;
+        flex-shrink: 0;
+        text-align: right;
+        font-size: 0.875rem;
+        color: #64748b;
+    }
+    .cm-info-val {
+        flex: 1 1 0%;
+        min-width: 0;
+        border-radius: 0.375rem;
+        border: 1px solid #fef3c7;
+        background-color: rgba(254, 243, 199, 0.7);
+        padding: 0.375rem 0.75rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.875rem;
+        color: #0f172a;
+    }
+    .dark .cm-info-label { color: #94a3b8; }
+    .dark .cm-info-val { background-color: #1e293b; border-color: #334155; color: #f8fafc; }
+    .dark .cm-confirm { background-color: #1e293b; color: #f8fafc; }
+    .dark .cm-confirm h3 { color: #f8fafc; }
+    .dark .cm-confirm p { color: #94a3b8; }
+</style>
+
+<script>
+const POSTES_URL = @json(url('/postes'));
+const TARIFS_RACCOURCIS = @json($tarifs);
+const TARIF_MINUTE = {{ $tarif_minute ?? 20 }};
+const TARIF_MIN = {{ $tarif_min ?? 300 }};
+const TARIF_ARRONDI = @json($tarif_arrondi ?? ['actif' => false, 'unite' => 0, 'seuil' => 0]);
+
+const COULEURS = { disponible: '#22c55e', occupe: '#f59e0b', suspendu: '#8b5cf6', verrouille: '#ef4444', desactive: '#94a3b8', hors_ligne: '#94a3b8' };
+const LIBELLES = { disponible: 'Disponible', occupe: 'Utilisé', suspendu: 'En pause', verrouille: 'Verrouillé', desactive: 'Désactivé', hors_ligne: 'Non présent' };
+const INTERNET = { autorise: 'Autorisé', coupe: 'Coupé', erreur: 'Erreur routeur', non_gere: 'Non contrôlé (routeur non configuré)' };
+
+function svgIcone(etat, taille = 'h-9 w-9') {
+    const c = COULEURS[etat] || '#94a3b8';
+    let badge = '';
+    if (etat === 'hors_ligne') {
+        badge = '<circle cx="31" cy="31" r="8" fill="#dc2626" stroke="#fff" stroke-width="1.5"/><rect x="30" y="26" width="2" height="6" fill="#fff"/><rect x="30" y="33" width="2" height="2" fill="#fff"/>';
+    } else if (etat === 'desactive') {
+        badge = '<line x1="6" y1="30" x2="30" y2="6" stroke="#475569" stroke-width="3" stroke-linecap="round"/>';
+    } else if (etat === 'verrouille') {
+        badge = '<rect x="26" y="25" width="10" height="8" rx="1.5" fill="#fff" stroke="#b91c1c" stroke-width="1.5"/><path d="M28 25v-3a3 3 0 0 1 6 0v3" fill="none" stroke="#b91c1c" stroke-width="1.5"/>';
+    } else if (etat === 'suspendu') {
+        badge = '<rect x="12" y="10" width="3.5" height="11" fill="#fff"/><rect x="20.5" y="10" width="3.5" height="11" fill="#fff"/>';
+    }
+    return `<svg viewBox="0 0 38 38" class="${taille}"><rect x="3" y="4" width="26" height="19" rx="2.5" fill="${c}" stroke="#1e293b" stroke-width="1.5"/><rect x="6" y="7" width="20" height="13" rx="1" fill="#0f172a" opacity=".35"/><rect x="13" y="23" width="6" height="4" fill="#64748b"/><rect x="9" y="27" width="14" height="2.5" rx="1" fill="#475569"/>${badge}</svg>`;
+}
+
+function fmtDuree(s) {
+    if (s === null || s === undefined) return '—';
+    s = Math.max(0, Math.floor(s));
+    const p = n => String(n).padStart(2, '0');
+    return `${p(Math.floor(s / 3600))}:${p(Math.floor((s % 3600) / 60))}:${p(s % 60)}`;
+}
+const fmtAr = n => (Number(n) || 0).toLocaleString('fr-FR') + ' Ar';
+
+function montantPourMinutes(minutes) {
+    return Math.max(TARIF_MIN, Math.max(0, Math.floor(minutes)) * TARIF_MINUTE);
+}
+
+const BOUTONS = { vert: 'bg-emerald-600 hover:bg-emerald-700 text-white', rouge: 'bg-rose-600 hover:bg-rose-700 text-white', ambre: 'bg-amber-500 hover:bg-amber-600 text-white', violet: 'bg-violet-600 hover:bg-violet-700 text-white', bleu: 'bg-sky-600 hover:bg-sky-700 text-white', gris: 'bg-slate-600 hover:bg-slate-700 text-white' };
+
+function postesApp() {
+    return {
+        postes: @json($postes),
+        selId: null,
+        menu: { ouvert: false, x: 0, y: 0, id: null },
+        modal: null,
+        confirm: { ouvert: false, action: null, id: null, titre: '', texte: '', callback: null },
+        form: { montantManuel: '', h: 0, m: 0 },
+        lignesForfait: [...TARIFS_RACCOURCIS],
+        ligneSelectionnee: null,
+        newLigne: { type: 'montant', montant: '', h: 0, m: 0 },
+        erreurLigne: '',
+        enregLigne: false,
+        hs: { username: '', password: '', voir: false, erreur: '' },
+        chat: [], chatDernier: 0, chatSession: null, texte: '', envoiChat: false,
+        nonLusVus: {},
+        maintenant: Date.now(), recuLe: Date.now(),
+        horsServeur: false, notif: null, enCours: null,
+
+        init() {
+            this.postes.forEach(p => this.nonLusVus[p.id] = p.non_lus ?? 0);
+            if (this.postes.length > 0 && !this.selId) {
+                this.choisir(this.postes[0].id);
+            }
+            setInterval(() => this.maintenant = Date.now(), 1000);
+            setInterval(() => this.rafraichir(), 3000);
+            document.addEventListener('click', () => this.menu.ouvert = false);
+            document.addEventListener('keydown', e => {
+                if (e.key === 'Escape') {
+                    if (this.confirm.ouvert) { this.confirm.ouvert = false; return; }
+                    this.menu.ouvert = false; this.modal = null;
+                }
+            });
+        },
+
+        get sel() { return this.postes.find(p => p.id === this.selId) || null; },
+        get bilan() {
+            const n = e => this.postes.filter(p => p.etat === e).length;
+            return `${this.postes.length} poste(s) — ${n('occupe') + n('suspendu') + n('verrouille')} utilisé(s), ${n('hors_ligne')} non présent(s)`;
+        },
+        get totalNonLus() { return this.postes.filter(p => p.id !== this.selId).reduce((t, p) => t + (p.non_lus || 0), 0); },
+
+        icone: svgIcone, libelle(e) { return LIBELLES[e] || e; }, mode(m) { return (m === 'forfait' ? 'Forfait' : (m === 'postpaye' ? 'Postpayé' : (m === 'libre' ? 'Session libre' : m))); },
+        internet(v) { return INTERNET[v] || 'En attente'; },
+        classeBouton(c) { return BOUTONS[c] || BOUTONS.gris; }, fmtAr,
+
+        decalage(p) { if (!p.session || !['occupe', 'verrouille'].includes(p.etat)) return 0; return Math.floor((this.maintenant - this.recuLe) / 1000); },
+        ecoule(p) { return p.session ? fmtDuree(p.session.ecoule_s + this.decalage(p)) : '—'; },
+        restant(p) { if (!p.session || p.session.restant_s === null) return '—'; return fmtDuree(p.session.restant_s - this.decalage(p)); },
+        tempsListe(p) { if (!p.session) return ''; return p.session.restant_s !== null ? this.restant(p) : this.ecoule(p); },
+
+        montantActuel(p) {
+            if (!p.session) return '—';
+            if (p.session.mode === 'libre') return 'Sans facturation';
+            if (p.session.etat === 'terminee') return fmtAr(p.session.montant);
+
+            let sec = p.session.ecoule_s + this.decalage(p);
+            if (p.session.mode === 'forfait' && p.session.duree_min) sec = Math.min(sec, p.session.duree_min * 60);
+            return fmtAr(montantPourMinutes(Math.floor(sec / 60)));
+        },
+
+        debutAffiche(p) {
+            const s = p?.session;
+            if (!s) return '—';
+            if (s.debut_iso) {
+                const d = new Date(s.debut_iso);
+                if (!isNaN(d.getTime())) return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            }
+            return s.debut || '—';
+        },
+
+        dureeMinimale() { return TARIF_MINUTE > 0 ? Math.ceil(TARIF_MIN / TARIF_MINUTE) : 0; },
+
+        async rafraichir() {
+            try {
+                const r = await cmFetch(POSTES_URL + '/etat');
+                const d = await r.json();
+                for (const p of d.postes) {
+                    const avant = this.nonLusVus[p.id] ?? 0;
+                    if ((p.non_lus || 0) > avant && p.id !== this.selId) this.afficher(`Nouveau message de ${p.nom}`, true);
+                    this.nonLusVus[p.id] = p.non_lus || 0;
+                }
+                this.postes = d.postes;
+                this.recuLe = Date.now();
+                this.horsServeur = false;
+                if (this.selId && !this.sel) this.selId = null;
+
+                if (this.selId) {
+                    const sidNow = this.sel?.session?.id ?? null;
+                    if (sidNow !== this.chatSession) {
+                        this.chatSession = sidNow;
+                        this.chat = []; this.chatDernier = 0;
+                        if (sidNow && this.sel?.etat !== 'hors_ligne') await this.chargerChat(true);
+                    }
+                }
+                if (this.selId && (this.sel?.etat === 'occupe' || this.sel?.etat === 'desactive')) {
+                    this.chargerChat(false);
+                }
+            } catch (e) { this.horsServeur = true; }
+        },
+
+        choisir(id) {
+            this.selId = id; this.chat = []; this.chatDernier = 0;
+            this.chatSession = this.sel?.session?.id ?? null;
+            if (this.sel?.session && this.sel?.etat !== 'hors_ligne') this.chargerChat(true);
+        },
+
+        ouvrirMenu(e, id) {
+            const poste = this.postes.find(p => p.id === id);
+            if (!poste || !poste.actions || poste.actions.length === 0) return;
+            if (this.selId !== id) this.choisir(id);
+            this.menu = { ouvert: true, x: Math.min(e.clientX, window.innerWidth - 220), y: Math.min(e.clientY, window.innerHeight - 320), id };
+        },
+
+        demanderConfirm(id, action) {
+            const def = (this.postes.find(p => p.id === id)?.actions || []).find(a => a.cle === action);
+            if (!def) return;
+            this.menu.ouvert = false;
+            if (this.selId !== id) this.choisir(id);
+            if (def.modal) {
+                this.form = { montantManuel: '', h: 0, m: 0 };
+                this.ligneSelectionnee = null;
+                this.erreurLigne = '';
+                this.modal = action;
+                return;
+            }
+            if (def.confirm) {
+                this.confirm = { ouvert: true, action, id, titre: def.label, texte: def.confirm, callback: null };
+                return;
+            }
+            this.executer(id, action, {});
+        },
+
+        async confirmerAction() {
+            const { id, action } = this.confirm;
+            this.confirm.ouvert = false;
+            await this.executer(id, action, {});
+        },
+
+        async executer(id, action, corps) {
+            if (this.enCours) return;
+            this.enCours = action;
+            try {
+                const r = await cmFetch(`${POSTES_URL}/${id}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corps) });
+                const d = await r.json().catch(() => ({}));
+                this.afficher(d.message || (r.ok ? 'Action effectuée.' : 'Erreur.'), r.ok);
+                if (r.ok) this.modal = null;
+            } catch (e) { this.afficher('Serveur injoignable.', false); }
+            this.enCours = null;
+            await this.rafraichir();
+        },
+
+        async ajouterLigne() {
+            this.erreurLigne = '';
+            let m = 0;
+            if (this.newLigne.type === 'montant') m = Math.round(Number(this.newLigne.montant));
+            else m = (((Number(this.newLigne.h) || 0) * 60) + (Number(this.newLigne.m) || 0)) * TARIF_MINUTE;
+
+            if (!m || m <= 0) { this.erreurLigne = 'Saisissez un montant ou une durée valide.'; return; }
+            if (m < TARIF_MIN) { this.erreurLigne = `Montant trop faible : le minimum est de ${fmtAr(TARIF_MIN)}.`; return; }
+
+            const duree = Math.round(m / TARIF_MINUTE);
+            if (this.lignesForfait.some(l => Number(l.montant) === m || Number(l.duree) === duree)) {
+                this.erreurLigne = 'Une recharge identique (même montant ou même durée) existe déjà dans le tableau.';
+                return;
+            }
+            if (this.enregLigne) return;
+            this.enregLigne = true;
+
+            try {
+                const r = await cmFetch(POSTES_URL + '/raccourcis', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    body: JSON.stringify({ montant: m })
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.ok) {
+                    this.erreurLigne = d.message || 'Enregistrement impossible.';
+                } else {
+                    this.lignesForfait.push({ id: d.id, montant: d.montant, duree: d.duree });
+                    this.lignesForfait.sort((a, b) => a.montant - b.montant);
+                    this.newLigne = { type: this.newLigne.type, montant: '', h: 0, m: 0 };
+                }
+            } catch (e) { this.erreurLigne = 'Serveur injoignable.'; }
+            this.enregLigne = false;
+        },
+
+        demanderSupprimerLigne(index) {
+            const ligne = this.lignesForfait[index];
+            this.confirm = {
+                ouvert: true,
+                action: 'supprimer_ligne',
+                id: null,
+                titre: 'Supprimer',
+                texte: 'Supprimer cette recharge du tableau ?',
+                callback: async () => {
+                    this.confirm.ouvert = false;
+                    if (!ligne) return;
+                    if (ligne.id) {
+                        try {
+                            const r = await cmFetch(`${POSTES_URL}/raccourcis/${ligne.id}/supprimer`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                                body: '{}'
+                            });
+                            const d = await r.json().catch(() => ({}));
+                            if (!r.ok || !d.ok) { this.afficher(d.message || 'Suppression impossible.', false); return; }
+                        } catch (e) { this.afficher('Serveur injoignable.', false); return; }
+                    }
+                    this.lignesForfait = this.lignesForfait.filter(l => Number(l.montant) !== Number(ligne.montant));
+                }
+            };
+        },
+
+        selectionnerLigne(l) {
+            this.ligneSelectionnee = l.montant;
+            this.form.montantManuel = '';
+            this.form.h = 0; this.form.m = 0;
+        },
+
+        calculerDepuisMontant() {
+            this.ligneSelectionnee = null;
+            const m = Number(this.form.montantManuel);
+            if (m > 0) {
+                const totalMin = m / TARIF_MINUTE;
+                this.form.h = Math.floor(totalMin / 60);
+                this.form.m = Math.round(totalMin % 60);
+            }
+        },
+
+        calculerDepuisDuree() {
+            this.ligneSelectionnee = null;
+            const d = (Number(this.form.h) * 60) + Number(this.form.m);
+            if (d > 0) this.form.montantManuel = d * TARIF_MINUTE;
+        },
+
+        validerModal() {
+            const id = this.selId;
+            let montant = 0;
+            if (this.ligneSelectionnee) montant = this.ligneSelectionnee;
+            else if (this.form.montantManuel) montant = Number(this.form.montantManuel);
+            else if (this.form.h || this.form.m) montant = ((Number(this.form.h) * 60) + Number(this.form.m)) * TARIF_MINUTE;
+
+            if (montant <= 0) { this.afficher("Veuillez sélectionner ou saisir un montant.", false); return; }
+            const duree = Math.round(montant / TARIF_MINUTE);
+
+            if (this.modal === 'demarrer') {
+                const dMin = this.dureeMinimale();
+                if (montant < TARIF_MIN || duree < dMin) {
+                    this.afficher(`Première activation : minimum ${fmtAr(TARIF_MIN)} (${dMin} min).`, false, 4500);
+                    return;
+                }
+            }
+
+            if (this.modal === 'demarrer') this.executer(id, 'demarrer', { type: 'forfait', duree_minutes: duree });
+            else this.executer(id, 'recharger', { minutes: duree });
+        },
+
+        async chargerChat(reset) {
+            const id = this.selId;
+            if (!id || this.sel?.etat === 'hors_ligne') return;
+            try {
+                const r = await cmFetch(`${POSTES_URL}/${id}/chat?apres=${reset ? 0 : this.chatDernier}`);
+                const d = await r.json();
+                if (id !== this.selId) return;
+                if (reset) this.chat = [];
+                if (d.messages?.length) {
+                    const existants = new Set(this.chat.map(m => m.id));
+                    d.messages.forEach(m => { if (!existants.has(m.id)) { this.chat.push(m); existants.add(m.id); } });
+                    this.chat.sort((a, b) => a.id - b.id);
+                    this.chatDernier = d.messages[d.messages.length - 1].id;
+                    this.$nextTick(() => { const b = this.$refs.chatBox; if (b) b.scrollTop = b.scrollHeight; });
+                }
+            } catch (e) {}
+        },
+
+        async envoyerMessage() {
+            if (this.sel?.etat === 'hors_ligne') {
+                this.afficher("Impossible : le poste est non présent.", false);
+                return;
+            }
+            const t = this.texte.trim();
+            if (!t || !this.selId || this.envoiChat) return;
+            const id = this.selId;
+            this.envoiChat = true;
+            try {
+                const r = await cmFetch(`${POSTES_URL}/${id}/message`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: t }) });
+                const d = await r.json().catch(() => ({}));
+                if (r.ok && d.ok) {
+                    this.texte = '';
+                    if (id === this.selId && d.id && !this.chat.some(m => m.id === d.id)) {
+                        this.chat.push({ id: d.id, sens: 'admin', contenu: t, heure: d.heure || new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) });
+                        this.chat.sort((a, b) => a.id - b.id);
+                    }
+                    this.$nextTick(() => { const b = this.$refs.chatBox; if (b) b.scrollTop = b.scrollHeight; });
+                } else {
+                    this.afficher(d.message || 'Message non envoyé.', false);
+                }
+            } catch (e) { this.afficher('Serveur injoignable.', false); }
+            this.envoiChat = false;
+        },
+
+        afficher(msg, ok, ms = 3000) { this.notif = { msg, ok }; setTimeout(() => this.notif = null, ms); },
+    };
+}
+</script>
+
+<div x-data="postesApp()" x-init="init()" class="w-full space-y-4">
+    {{-- En-tête de la page --}}
+    <div class="flex items-center justify-between">
+        <div>
+            <h1 class="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">Postes clients</h1>
+            <p class="text-sm text-slate-500 dark:text-slate-400" x-text="bilan"></p>
+        </div>
+    </div>
+
+    {{-- Conteneur principal Postes --}}
+    <div class="cm-postes-container">
+        {{-- Colonne de gauche : Liste des postes --}}
+        <aside class="cm-postes-aside flex flex-col overflow-hidden rounded-2xl border border-indigo-950 bg-indigo-950 shadow-sm">
+            <div class="border-b border-white/10 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-indigo-300">
+                Postes de travail
+            </div>
+            <div class="max-h-[calc(100vh-14rem)] space-y-1.5 overflow-y-auto p-2">
+                <template x-for="p in postes" :key="p.id">
+                    <button type="button" @click="choisir(p.id)" @contextmenu.prevent.stop="ouvrirMenu($event, p.id)"
+                            :class="selId === p.id ? 'bg-white text-slate-900 shadow' : 'bg-white/5 text-indigo-100 hover:bg-white/10'"
+                            class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition">
+                        <span x-html="icone(p.etat)" class="shrink-0"></span>
+                        <span class="min-w-0 flex-1">
+                            <span class="block truncate text-sm font-semibold" x-text="p.nom"></span>
+                            <span class="block truncate text-xs" :class="selId === p.id ? 'text-slate-500' : 'text-indigo-300'"
+                                  x-text="p.session?.pause?.type?.startsWith('coupure') ? '⚡ Conservée (coupure)' : (p.session?.pause?.type === 'manuelle' ? '⏸ Pause manuelle' : libelle(p.etat))"></span>
+                        </span>
+                        <span x-show="p.session" x-cloak class="shrink-0 font-mono text-xs font-bold" :class="selId === p.id ? 'text-slate-700' : 'text-amber-300'" x-text="tempsListe(p)"></span>
+                    </button>
+                </template>
+            </div>
+        </aside>
+
+        {{-- Colonne de droite : Détails du poste sélectionné --}}
+        <section class="cm-postes-main flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <template x-if="!sel">
+                <div class="flex flex-1 flex-col items-center justify-center p-14 text-center text-slate-400">
+                    <div class="mb-3 opacity-40" x-html="icone('disponible', 'h-16 w-16')"></div>
+                    Sélectionnez un poste dans la liste pour voir ses détails.
+                </div>
+            </template>
+
+            <template x-if="sel">
+                <div class="flex flex-col">
+                    {{-- 1. Titre du poste & statut --}}
+                    <div class="flex items-center gap-3 border-b border-slate-100 bg-slate-50 px-6 py-4 rounded-t-2xl dark:border-slate-800 dark:bg-slate-800/50">
+                        <span x-html="icone(sel.etat, 'h-12 w-12')"></span>
+                        <div class="min-w-0 flex-1">
+                            <h2 class="truncate text-xl font-bold text-slate-900 dark:text-white" x-text="sel.nom"></h2>
+                            <p class="text-xs text-slate-500 dark:text-slate-400" x-text="sel.ip ? 'IP : ' + sel.ip : 'IP non attribuée'"></p>
+                        </div>
+                        <span class="rounded-full px-3 py-1 text-xs font-bold text-white shadow-sm" :style="`background:${({disponible:'#16a34a',occupe:'#d97706',suspendu:'#7c3aed',verrouille:'#dc2626',desactive:'#64748b',hors_ligne:'#64748b'})[sel.etat]}`" x-text="libelle(sel.etat)"></span>
+                    </div>
+
+                    {{-- 2. Barre d'actions immédiatement accessible en haut --}}
+                    <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-100/70 px-6 py-3 dark:border-slate-800 dark:bg-slate-800/30">
+                        <template x-for="a in sel.actions" :key="a.cle">
+                            <button type="button" @click="demanderConfirm(sel.id, a.cle)" :disabled="enCours !== null" :class="classeBouton(a.couleur)" class="rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition disabled:opacity-50 flex items-center gap-2 cursor-pointer">
+                                <span x-show="enCours === a.cle" class="animate-spin h-3.5 w-3.5 border-2 border-white border-t-transparent rounded-full"></span>
+                                <span x-text="a.label"></span>
+                            </button>
+                        </template>
+
+                        {{-- Message informatif si aucune action n'est disponible (ex: poste hors ligne sans session) --}}
+                        <div x-show="sel.actions.length === 0" class="text-xs text-slate-500 italic py-1 dark:text-slate-400">
+                            <span x-show="sel.etat === 'hors_ligne'">Poste éteint ou injoignable sur le réseau local. Aucune action requise.</span>
+                            <span x-show="sel.etat !== 'hors_ligne'">Aucune action disponible pour cet état.</span>
+                        </div>
+                    </div>
+
+                    {{-- 3. Zone de contenu principale (2 colonnes sans écrasement) --}}
+                    <div class="cm-details-grid">
+                        {{-- Colonne Infos Session --}}
+                        <div class="flex flex-col">
+                            <h3 class="mb-3 text-sm font-semibold text-slate-700 dark:text-slate-200 uppercase tracking-wider text-xs">Informations de session</h3>
+
+                            <div class="cm-info-row">
+                                <span class="cm-info-label">État du poste</span>
+                                <span class="cm-info-val font-bold" x-text="libelle(sel.etat)"></span>
+                            </div>
+
+                            <template x-if="sel.session">
+                                <div>
+                                    <div class="cm-info-row">
+                                        <span class="cm-info-label">Type</span>
+                                        <span class="cm-info-val" x-text="mode(sel.session.mode)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode === 'forfait'">
+                                        <span class="cm-info-label">Forfait</span>
+                                        <span class="cm-info-val" x-text="fmtAr(sel.session.forfait_total)"></span>
+                                    </div>
+                                    <div class="cm-info-row">
+                                        <span class="cm-info-label">Début</span>
+                                        <span class="cm-info-val" x-text="debutAffiche(sel)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode === 'forfait'">
+                                        <span class="cm-info-label">Temps restant</span>
+                                        <span class="cm-info-val font-bold text-amber-600 dark:text-amber-400" x-text="restant(sel)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode !== 'forfait'">
+                                        <span class="cm-info-label">Temps écoulé</span>
+                                        <span class="cm-info-val" x-text="ecoule(sel)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode === 'forfait'">
+                                        <span class="cm-info-label" x-text="sel.session.etat === 'terminee' ? 'Montant payé' : 'Montant forfait'"></span>
+                                        <span class="cm-info-val font-bold text-emerald-600 dark:text-emerald-400" x-text="fmtAr(sel.session.forfait_total)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.mode !== 'forfait'">
+                                        <span class="cm-info-label" x-text="sel.session.etat === 'terminee' ? 'Montant final' : 'Montant actuel'"></span>
+                                        <span class="cm-info-val font-bold text-emerald-600 dark:text-emerald-400" x-text="montantActuel(sel)"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.pause?.libelle">
+                                        <span class="cm-info-label">Motif pause</span>
+                                        <span class="cm-info-val font-semibold" :class="sel.session.pause?.type === 'manuelle' ? 'text-violet-600' : 'text-amber-600'" x-text="sel.session.pause?.libelle"></span>
+                                    </div>
+                                    <div class="cm-info-row" x-show="sel.session.pause?.non_facture_s > 0">
+                                        <span class="cm-info-label">Temps non facturé</span>
+                                        <span class="cm-info-val font-semibold text-emerald-600" x-text="fmtDuree(sel.session.pause?.non_facture_s) + ' (coupure)'"></span>
+                                    </div>
+                                    <div class="cm-info-row">
+                                        <span class="cm-info-label">Internet</span>
+                                        <span class="cm-info-val" x-text="internet(sel.internet)"></span>
+                                    </div>
+                                    <div class="mt-2 text-right" x-show="sel.session.pause?.incident_id">
+                                        <a :href="'{{ url('/incidents') }}/' + sel.session.pause?.incident_id" class="text-xs font-semibold text-indigo-600 hover:underline">Voir l'incident associé →</a>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <template x-if="!sel.session">
+                                <div class="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-400 dark:border-slate-800 dark:bg-slate-800/40">
+                                    Aucune session active sur ce poste.
+                                </div>
+                            </template>
+                        </div>
+
+                        {{-- Colonne Discussion Client --}}
+                        <div class="flex flex-col">
+                            <h3 class="mb-3 text-sm font-semibold text-slate-700 dark:text-slate-200 uppercase tracking-wider text-xs">Discussion avec le client</h3>
+
+                            <div class="flex flex-1 flex-col rounded-xl border border-slate-200 bg-slate-50 p-3 min-h-[300px] max-h-[360px] dark:border-slate-800 dark:bg-slate-800/40">
+                                <div x-ref="chatBox" class="flex-1 space-y-2 overflow-y-auto pr-1">
+                                    <template x-for="m in chat" :key="m.id">
+                                        <div :class="m.sens === 'admin' ? 'text-right' : 'text-left'">
+                                            <span class="inline-block max-w-[85%] rounded-2xl px-3 py-1.5 text-sm" :class="m.sens === 'admin' ? 'bg-indigo-600 text-white' : 'bg-white text-slate-800 ring-1 ring-slate-200 dark:bg-slate-700 dark:text-white dark:ring-slate-600'" x-text="m.contenu"></span>
+                                            <div class="text-[10px] text-slate-400 mt-0.5" x-text="(m.sens === 'admin' ? 'Moi' : 'Client') + ' · ' + m.heure"></div>
+                                        </div>
+                                    </template>
+                                    <div x-show="chat.length === 0" x-cloak class="flex h-full items-center justify-center py-10 text-center text-xs text-slate-400">
+                                        Aucun message.
+                                    </div>
+                                </div>
+
+                                {{-- État 1 : Poste hors ligne (injoignable) --}}
+                                <div x-show="sel.etat === 'hors_ligne'" x-cloak class="mt-2 rounded-lg bg-slate-200/60 p-2.5 text-center text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400 border border-slate-300 dark:border-slate-700">
+                                    Poste non présent — discussion indisponible.
+                                </div>
+
+                                {{-- État 2 : Session fermée / Poste désactivé --}}
+                                <div x-show="sel.etat === 'desactive'" x-cloak class="mt-2 text-center text-xs text-slate-400 border-t pt-2 dark:border-slate-700">
+                                    Session terminée — conversation en lecture seule (effacée à la prochaine activation).
+                                </div>
+
+                                {{-- État 3 : Poste en ligne et actif --}}
+                                <form x-show="sel.etat !== 'desactive' && sel.etat !== 'hors_ligne'" @submit.prevent="envoyerMessage()" class="mt-2 flex gap-2 border-t pt-2 dark:border-slate-700">
+                                    <input x-model="texte" maxlength="500" :disabled="envoiChat" placeholder="Écrire au client..." class="flex-1 rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white">
+                                    <button type="submit" :disabled="!texte.trim() || envoiChat" class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 flex items-center gap-1 cursor-pointer">
+                                        <span x-show="envoiChat" x-cloak class="animate-spin h-3 w-3 border-2 border-white border-t-transparent rounded-full"></span>
+                                        Envoyer
+                                    </button>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </template>
+        </section>
+    </div>
+
+    {{-- Menu contextuel clic droit --}}
+    <div x-show="menu.ouvert" x-cloak @click.stop :style="`left:${menu.x}px; top:${menu.y}px; z-index:9400`" class="fixed w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-2xl dark:border-slate-800 dark:bg-slate-800">
+        <template x-for="a in (postes.find(p => p.id === menu.id)?.actions || [])" :key="a.cle">
+            <button type="button" @click="demanderConfirm(menu.id, a.cle)" class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 dark:text-slate-200 dark:hover:bg-slate-700">
+                <span class="h-2 w-2 rounded-full" :class="{'bg-emerald-500': a.couleur==='vert', 'bg-rose-500': a.couleur==='rouge', 'bg-amber-500': a.couleur==='ambre', 'bg-violet-500': a.couleur==='violet', 'bg-sky-500': a.couleur==='bleu', 'bg-slate-500': a.couleur==='gris' }"></span>
+                <span x-text="a.label"></span>
+            </button>
+        </template>
+    </div>
+
+    {{-- Modale Démarrer / Recharger --}}
+    <div x-show="modal === 'demarrer' || modal === 'recharger'" x-cloak class="cm-overlay" style="z-index: 9300;">
+        <div class="cm-backdrop" @click="modal = null"></div>
+        <div class="relative w-full max-w-3xl rounded-2xl bg-white shadow-2xl flex flex-col dark:bg-slate-900" style="max-width: 48rem;">
+            <div class="border-b border-slate-100 p-4 dark:border-slate-800">
+                <h2 class="text-lg font-bold text-slate-900 dark:text-white" x-text="(modal === 'demarrer' ? 'Démarrer (Forfait)' : 'Recharger (Forfait)') + (sel ? ' — ' + sel.nom : '')"></h2>
+                <p class="text-xs text-slate-500 mt-1 dark:text-slate-400" x-text="'Tarif : ' + TARIF_MINUTE + ' Ar/min • Minimum : ' + TARIF_MIN + ' Ar'"></p>
+            </div>
+            <div class="p-4" style="display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 24px;">
+                <div class="border-r pr-4 dark:border-slate-800" style="min-width: 0;">
+                    <div class="flex justify-between items-center mb-2" style="gap: 8px;">
+                        <h3 class="font-semibold text-sm text-slate-800 dark:text-slate-200">Recharges rapides</h3>
+                        <button type="button" @click="newLigne.type = (newLigne.type === 'montant' ? 'duree' : 'montant'); erreurLigne = ''" class="cm-bascule">
+                            ⇄ Basculer saisie (Montant/Durée)
+                        </button>
+                    </div>
+                    <div class="mb-4 bg-slate-50 p-2 rounded border dark:bg-slate-800/50 dark:border-slate-700">
+                        <div class="flex gap-2 items-end">
+                            <template x-if="newLigne.type === 'montant'">
+                                <div class="flex-1" style="min-width: 0;">
+                                    <label class="text-[10px] text-slate-500 dark:text-slate-400">Montant (Ar)</label>
+                                    <input type="number" x-model="newLigne.montant" @input="erreurLigne = ''" @keydown.enter.prevent="ajouterLigne()" class="w-full text-xs p-1 border-slate-300 rounded dark:bg-slate-700 dark:border-slate-600 dark:text-white" :style="erreurLigne ? 'border-color:#dc2626' : ''">
+                                </div>
+                            </template>
+                            <template x-if="newLigne.type === 'duree'">
+                                <div class="flex-1 flex gap-1" style="min-width: 0;">
+                                    <div style="flex: 1; min-width: 0;"><label class="text-[10px] text-slate-500 dark:text-slate-400">H</label><input type="number" x-model="newLigne.h" @input="erreurLigne = ''" class="w-full text-xs p-1 border-slate-300 rounded dark:bg-slate-700 dark:border-slate-600 dark:text-white" :style="erreurLigne ? 'border-color:#dc2626' : ''"></div>
+                                    <div style="flex: 1; min-width: 0;"><label class="text-[10px] text-slate-500 dark:text-slate-400">Min</label><input type="number" x-model="newLigne.m" @input="erreurLigne = ''" class="w-full text-xs p-1 border-slate-300 rounded dark:bg-slate-700 dark:border-slate-600 dark:text-white" :style="erreurLigne ? 'border-color:#dc2626' : ''"></div>
+                                </div>
+                            </template>
+                            <button type="button" @click="ajouterLigne()" class="bg-slate-800 text-white px-3 py-1 rounded text-xs hover:bg-slate-700 h-[28px] cursor-pointer">Ajouter</button>
+                        </div>
+                        <p x-show="erreurLigne" x-cloak class="cm-err" x-text="erreurLigne"></p>
+                    </div>
+
+                    <div class="cm-table-wrap">
+                        <table class="cm-table dark:text-slate-200">
+                            <colgroup><col style="width: 27%;"><col style="width: 29%;"><col style="width: 44%;"></colgroup>
+                            <thead><tr><th class="dark:bg-slate-800 dark:border-slate-700">Durée</th><th class="dark:bg-slate-800 dark:border-slate-700">Montant</th><th class="dark:bg-slate-800 dark:border-slate-700">Actions</th></tr></thead>
+                            <tbody>
+                                <template x-for="(r, i) in lignesForfait" :key="i">
+                                    <tr @click="selectionnerLigne(r)" :class="ligneSelectionnee === r.montant ? 'bg-indigo-50 font-bold dark:bg-indigo-900/30' : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40'">
+                                        <td x-text="r.duree + ' min'"></td>
+                                        <td x-text="r.montant + ' Ar'"></td>
+                                        <td>
+                                            <button type="button" @click.stop="demanderSupprimerLigne(i)" class="text-rose-600 hover:text-rose-800 text-xs flex items-center gap-1 cursor-pointer" style="color: #e11d48;"><svg class="w-3 h-3" style="width: 12px; height: 12px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg> Supprimer</button>
+                                        </td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div style="min-width: 0;">
+                    <h3 class="font-semibold text-sm mb-2 text-slate-800 dark:text-slate-200">Saisie manuelle</h3>
+                    <p x-show="modal === 'demarrer'" x-cloak class="text-[11px] text-slate-500 mb-3 dark:text-slate-400" x-text="'Minimum (1re activation) : ' + fmtAr(TARIF_MIN) + ' / ' + dureeMinimale() + ' min'"></p>
+                    <div class="mb-4">
+                        <label class="text-xs text-slate-500 dark:text-slate-400">Montant (Ar)</label>
+                        <input type="number" x-model="form.montantManuel" @input="calculerDepuisMontant" class="w-full rounded border-slate-300 dark:bg-slate-800 dark:border-slate-700 dark:text-white" style="box-sizing: border-box;">
+                    </div>
+                    <div>
+                        <label class="text-xs text-slate-500 dark:text-slate-400">Durée</label>
+                        <div class="flex items-center gap-2">
+                            <input type="number" min="0" x-model="form.h" @input="calculerDepuisDuree" class="cm-num rounded border-slate-300 dark:bg-slate-800 dark:border-slate-700 dark:text-white" placeholder="0"> <span class="text-sm text-slate-600 dark:text-slate-300">h</span>
+                            <input type="number" min="0" x-model="form.m" @input="calculerDepuisDuree" class="cm-num rounded border-slate-300 dark:bg-slate-800 dark:border-slate-700 dark:text-white" placeholder="0"> <span class="text-sm text-slate-600 dark:text-slate-300">min</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="flex justify-end gap-2 rounded-b-2xl bg-slate-50 p-4 border-t dark:bg-slate-800 dark:border-slate-700">
+                <button type="button" @click="modal = null" class="rounded-lg border bg-white px-4 py-2 text-sm dark:bg-slate-700 dark:border-slate-600 dark:text-white cursor-pointer">Annuler</button>
+                <button type="button" @click="validerModal()" :disabled="enCours !== null" class="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 flex items-center gap-1 cursor-pointer">
+                    <span x-show="enCours === 'demarrer' || enCours === 'recharger'" class="animate-spin h-3 w-3 border-2 border-white border-t-transparent rounded-full"></span>
+                    <span x-text="modal === 'demarrer' ? 'Démarrer' : 'Recharger'"></span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    {{-- Boîte de dialogue de confirmation --}}
+    <div x-show="confirm.ouvert" x-cloak class="cm-overlay" style="z-index: 9600;">
+        <div class="cm-backdrop" @click="confirm.ouvert = false"></div>
+        <div class="cm-confirm">
+            <h3 x-text="confirm.titre"></h3>
+            <p x-text="confirm.texte"></p>
+            <div style="display: flex; justify-content: center; gap: 12px;">
+                <button type="button" @click="confirm.ouvert = false" class="rounded-lg border bg-white px-4 py-2 text-xs font-medium hover:bg-slate-50 dark:bg-slate-700 dark:border-slate-600 dark:text-white cursor-pointer">Annuler</button>
+                <button type="button" @click="confirm.callback ? confirm.callback() : confirmerAction()" class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 flex items-center gap-1 cursor-pointer">
+                    <span x-show="enCours === confirm.action" class="animate-spin h-3 w-3 border-2 border-white border-t-transparent rounded-full"></span>
+                    Confirmer
+                </button>
+            </div>
+        </div>
+    </div>
+
+    {{-- Notification Toast --}}
+    <div x-show="notif" x-cloak x-transition class="fixed bottom-6 right-6 max-w-md rounded-xl px-4 py-3 text-sm font-medium text-white shadow-lg" style="z-index: 9700;" :class="notif?.ok ? 'bg-emerald-600' : 'bg-rose-600'" x-text="notif?.msg"></div>
+</div>
+@endsection
+--- END OF FILE: cyber-manager/resources/views/postes/index.blade.php ---
+
+--- START OF FILE: cyber-manager-installateur/Installateur.csproj ---
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>CyberManagerInstall</AssemblyName>
+    <RootNamespace>CyberManagerInstall</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <Nullable>disable</Nullable>
+    <Version>4.1.0</Version>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="app.ico" />
+    <EmbeddedResource Include="app.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.DirectoryServices" />
+    <Reference Include="System.DirectoryServices.AccountManagement" />
+    <Reference Include="System.Security" />
+    <Reference Include="System.ServiceProcess" />
+    <Reference Include="Microsoft.CSharp" />
+  </ItemGroup>
+</Project>
+--- END OF FILE: cyber-manager-installateur/Installateur.csproj ---
+
+--- START OF FILE: cyber-manager-installateur/Desinstallation.cs ---
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.DirectoryServices.AccountManagement;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.ServiceProcess;
+using System.Threading;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+
+namespace CyberManagerInstall
+{
+    class OptionsDesinstallation
+    {
+        public bool Silencieux, Redemarrer;
+        public bool SupprimerPosteServeur = true;
+        /// <summary>Sécurité absolue (Règle 4) : FAUX par défaut pour ne JAMAIS supprimer les documents du client sans choix explicite.</summary>
+        public bool SupprimerCompteClient = false;
+        public bool TraiterAncienneInstallation;
+        public bool Phase2;
+        public int ParentPid;
+
+        public static OptionsDesinstallation Lire(string[] args)
+        {
+            var o = new OptionsDesinstallation();
+            foreach (var a in args)
+            {
+                if (Egal(a, "/silent") || Egal(a, "--silent")) o.Silencieux = true;
+                else if (Egal(a, "--reboot") || Egal(a, "--redemarrer") || Egal(a, "/reboot")) o.Redemarrer = true;
+                else if (Egal(a, "--garder-poste")) o.SupprimerPosteServeur = false;
+                else if (Egal(a, "--supprimer-compte")) o.SupprimerCompteClient = true;
+                else if (Egal(a, "--ancienne-installation")) o.TraiterAncienneInstallation = true;
+                else if (Egal(a, "--phase2")) o.Phase2 = true;
+                else if (a.StartsWith("--parent=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int pid;
+                    if (int.TryParse(a.Substring(9), out pid)) o.ParentPid = pid;
+                }
+            }
+            return o;
+        }
+
+        static bool Egal(string a, string b) { return a.Equals(b, StringComparison.OrdinalIgnoreCase); }
+    }
+
+    class Differe
+    {
+        public List<string> Comptes = new List<string>();
+        public List<string> Dossiers = new List<string>();
+    }
+
+    class Apercu
+    {
+        public bool EtatPresent, ServiceInstalle, DossiersPresents, AncienneInstallation, ListeProgrammes;
+        public string NomPoste = "", Serveur = "", CompteClient = "", UtilisateurSession = "";
+        public List<string> ComptesASupprimer = new List<string>();
+        public bool Rien { get { return !EtatPresent && !ServiceInstalle && !DossiersPresents && !ListeProgrammes; } }
+    }
+
+    class ResultatDesinstallation
+    {
+        public bool RedemarrageNecessaire;
+        public List<string> Resume = new List<string>();
+    }
+
+    static class Desinstallation
+    {
+        const string NomService = "CyberManagerGardien";
+        const string NomTache = "CyberManagerNettoyage";
+        const string CompteAncien = "Client";
+        const string CheminWinlogon = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+        const string CheminProfils = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+        static readonly string[] ClesWinlogon = { "AutoAdminLogon", "DefaultUserName", "DefaultDomainName" };
+
+        static readonly string Racine = Path.Combine(
+            Environment.GetEnvironmentVariable("ProgramW6432") ?? Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "CyberManager");
+        static readonly string Donnees = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "CyberManager");
+        static readonly string Nettoyage = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "CyberManagerNettoyage");
+        static readonly string TempInstallation = Path.Combine(Path.GetTempPath(), "CyberManagerInstall");
+
+        public static bool RelancerDepuisTemp(string[] args, bool attendre, out int code)
+        {
+            code = 0;
+            try
+            {
+                var source = Process.GetCurrentProcess().MainModule.FileName;
+                var copie = Path.Combine(Path.GetTempPath(), "CyberManagerUninstall-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".exe");
+                File.Copy(source, copie, true);
+
+                var liste = new List<string>(args) { "--phase2" };
+                if (!attendre) liste.Add("--parent=" + Process.GetCurrentProcess().Id);
+
+                var psi = new ProcessStartInfo(copie, string.Join(" ", liste.Select(Citer))) { UseShellExecute = false };
+                using (var p = Process.Start(psi))
+                {
+                    if (attendre) { p.WaitForExit(); code = p.ExitCode; }
+                }
+                return true;
+            }
+            catch (Exception ex) { Journal.Ecrire("Relance depuis %TEMP% impossible : " + Outils.Court(ex)); return false; }
+        }
+
+        static string Citer(string a)
+        {
+            return a.IndexOfAny(new[] { ' ', '\t', '"' }) < 0 ? a : "\"" + a.Replace("\"", "\\\"") + "\"";
+        }
+
+        public static void AttendreProcessus(int pid, int ms)
+        {
+            try { using (var p = Process.GetProcessById(pid)) p.WaitForExit(ms); }
+            catch { }
+        }
+
+        public static void PlanifierAutoSuppression()
+        {
+            try
+            {
+                var exe = Process.GetCurrentProcess().MainModule.FileName;
+                if (Path.GetFileName(exe).StartsWith("CyberManagerUninstall-", StringComparison.OrdinalIgnoreCase))
+                    MoveFileEx(exe, null, 4);
+            }
+            catch { }
+        }
+
+        public static Apercu Analyser()
+        {
+            var a = new Apercu();
+            a.EtatPresent = File.Exists(Etat.Chemin);
+            var etat = Etat.Charger();
+            a.CompteClient = a.EtatPresent ? etat.CompteClient : "";
+            a.ServiceInstalle = ServiceExiste();
+            a.DossiersPresents = Directory.Exists(Racine) || Directory.Exists(Donnees);
+            a.ListeProgrammes = EnregistrementWindows.Present();
+            a.UtilisateurSession = SessionWindows.UtilisateurConsole();
+
+            try
+            {
+                var f = Path.Combine(Donnees, "gardien.json");
+                if (File.Exists(f))
+                {
+                    var d = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(f)) as Dictionary<string, object>;
+                    if (d != null)
+                    {
+                        if (d.ContainsKey("nom_poste")) a.NomPoste = Convert.ToString(d["nom_poste"]);
+                        if (d.ContainsKey("server_url")) a.Serveur = Convert.ToString(d["server_url"]);
+                    }
+                }
+            }
+            catch { }
+
+            a.ComptesASupprimer = ComptesCrees(etat, false);
+            if (!a.EtatPresent) a.AncienneInstallation = AncienClientDetecte();
+            return a;
+        }
+
+        static bool ServiceExiste()
+        {
+            try { return ServiceController.GetServices().Any(s => s.ServiceName == NomService); }
+            catch { return false; }
+        }
+
+        static List<string> ComptesCrees(Etat etat, bool ancienne)
+        {
+            var l = new List<string>();
+            var candidats = new List<string>(etat.ComptesCrees ?? new List<string>());
+            if (ancienne) candidats.Add(CompteAncien);
+            foreach (var c in candidats)
+            {
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(c) || l.Contains(c, StringComparer.OrdinalIgnoreCase)) continue;
+                    if (ComptesWindows.Existe(c) && !ComptesWindows.EstAdmin(c)) l.Add(c);
+                }
+                catch { }
+            }
+            return l;
+        }
+
+        static bool AncienClientDetecte()
+        {
+            try
+            {
+                if (!ComptesWindows.Existe(CompteAncien) || ComptesWindows.EstAdmin(CompteAncien)) return false;
+                using (var k = Registry.LocalMachine.OpenSubKey(CheminWinlogon))
+                    return k != null && Convert.ToString(k.GetValue("AutoAdminLogon")) == "1"
+                        && string.Equals(Convert.ToString(k.GetValue("DefaultUserName")), CompteAncien, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        public static ResultatDesinstallation Executer(OptionsDesinstallation o, Action<string, int> progres, Func<string, bool> continuer)
+        {
+            var res = new ResultatDesinstallation();
+            var diff = new Differe();
+            Action<string> detail = m => progres(m, -1);
+
+            var etatPresent = File.Exists(Etat.Chemin);
+            var etat = Etat.Charger();
+            var ancienne = !etatPresent && o.TraiterAncienneInstallation;
+            var supprimes = ComptesCrees(etat, ancienne);
+            var compteRestrictions = etatPresent ? etat.CompteClient : CompteAncien;
+
+            // 1. Arrêt du service et des processus
+            progres("Arrêt du service Gardien…", 5);
+            ArreterService(detail);
+            progres("Fermeture de l'Écran de verrouillage…", 12);
+            Outils.Cmd("taskkill.exe", "/F /T /IM cyber-manager-gardien.exe");
+            Outils.Cmd("taskkill.exe", "/F /T /IM cyber-manager-agent.exe");
+            Thread.Sleep(2000);
+
+            // 2. Retrait du serveur
+            if (o.SupprimerPosteServeur)
+            {
+                progres("Suppression du poste côté serveur…", 20);
+                res.Resume.Add(RetirerDuServeur(detail, continuer));
+            }
+            else res.Resume.Add("Le poste n'a pas été retiré du serveur.");
+
+            // 3. Ouverture de session et levée des restrictions
+            progres("Restauration de l'ouverture de session…", 32);
+            RestaurerOuvertureAuto(etat, etatPresent, ancienne, supprimes, detail);
+
+            if (!string.IsNullOrWhiteSpace(compteRestrictions))
+            {
+                progres("Levée des restrictions Windows…", 40);
+                LeverRestrictions(compteRestrictions, detail);
+            }
+
+            // 4. Gestion sécurisée des comptes Windows (Règle 4 : Préservation par défaut)
+            if (o.SupprimerCompteClient && supprimes.Count > 0)
+            {
+                progres("Suppression demandée des comptes clients…", 48);
+                foreach (var compte in supprimes)
+                {
+                    SupprimerCompte(compte, diff, detail);
+                }
+                res.Resume.Add("Comptes clients Windows (« " + string.Join(", ", supprimes) + " ») supprimés conformément à votre choix.");
+            }
+            else
+            {
+                detail("Sécurité garantie : tous les comptes Windows et leurs documents personnels sont conservés intacts.");
+                if (supprimes.Count > 0)
+                {
+                    res.Resume.Add("Les comptes Windows (« " + string.Join(", ", supprimes) + " ») et leurs fichiers sont conservés intacts.");
+                }
+            }
+
+            // 5. Nettoyage système
+            progres("Suppression du service Gardien…", 58);
+            var rc = Outils.Cmd("sc.exe", "delete " + NomService);
+            detail(rc == 0 ? "Service supprimé." : "Service absent ou déjà supprimé.");
+            SupprimerReglesPareFeu(detail);
+
+            progres("Retrait de la liste des programmes Windows…", 62);
+            EnregistrementWindows.Retirer(detail);
+
+            progres("Suppression des fichiers du programme…", 66);
+            SupprimerOuDifferer(Racine, diff, detail);
+
+            progres("Suppression des données de l'Écran…", 76);
+            foreach (var profil in ProfilsExistants())
+                SupprimerOuDifferer(Path.Combine(profil, "AppData", "Local", "CyberManagerAgent"), diff, detail);
+
+            progres("Suppression de la configuration…", 86);
+            SupprimerOuDifferer(Donnees, diff, detail);
+            SupprimerOuDifferer(TempInstallation, diff, detail);
+
+            if (diff.Dossiers.Count > 0)
+            {
+                progres("Planification du nettoyage au prochain démarrage…", 94);
+                if (PlanifierNettoyage(diff, detail))
+                {
+                    res.RedemarrageNecessaire = true;
+                    res.Resume.Add("Une partie du nettoyage sera terminée automatiquement au prochain démarrage.");
+                }
+            }
+
+            progres("Désinstallation terminée.", 100);
+            return res;
+        }
+
+        public static void ProgrammerRedemarrage(int secondes)
+        {
+            Outils.Lancer("shutdown.exe", "/r /t " + secondes + " /c \"Cyber Manager : redémarrage pour terminer la désinstallation\"", 10000);
+        }
+
+        static void ArreterService(Action<string> detail)
+        {
+            try
+            {
+                using (var sc = new ServiceController(NomService))
+                {
+                    if (sc.Status != ServiceControllerStatus.Stopped)
+                    {
+                        sc.Stop();
+                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
+                    }
+                }
+                detail("Service Gardien arrêté.");
+            }
+            catch (InvalidOperationException) { detail("Service Gardien absent."); }
+            catch (Exception ex) { detail("Arrêt du service : " + Outils.Court(ex)); }
+        }
+
+        static void DemarrerService()
+        {
+            try { using (var sc = new ServiceController(NomService)) { if (sc.Status == ServiceControllerStatus.Stopped) sc.Start(); } }
+            catch { }
+        }
+
+        static string RetirerDuServeur(Action<string> detail, Func<string, bool> continuer)
+        {
+            var exe = Path.Combine(Racine, "Gardien", "cyber-manager-gardien.exe");
+            if (!File.Exists(exe)) return Probleme("Le Gardien est introuvable : le poste n'a pas pu être retiré du serveur.", continuer);
+
+            string sortie;
+            var rc = Outils.LancerAvecSortie(exe, "--desinscrire", 60000, out sortie);
+            var message = DerniereLigne(sortie);
+            detail("Réponse du Gardien (code " + rc + ") : " + (message.Length == 0 ? "aucun message" : message));
+
+            switch (rc)
+            {
+                case 0:
+                case 1: return message.Length > 0 ? message : "Poste retiré du serveur.";
+                case 5: return "Ce poste n'était pas (ou plus) enregistré sur le serveur.";
+                case 6: return "Cet ordinateur est un doublon : l'entrée du serveur n'a pas été touchée.";
+                default:
+                    return Probleme("Le poste n'a pas pu être retiré du serveur : " +
+                        (message.Length > 0 ? message : "serveur injoignable."), continuer);
+            }
+        }
+
+        static string Probleme(string texte, Func<string, bool> continuer)
+        {
+            var question = texte + "\r\n\r\nContinuer la désinstallation quand même ?";
+            if (!continuer(question))
+            {
+                DemarrerService();
+                throw new Exception("Désinstallation annulée.");
+            }
+            return texte;
+        }
+
+        static string DerniereLigne(string s)
+        {
+            var lignes = (s ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            return lignes.Length == 0 ? "" : lignes[lignes.Length - 1].Trim();
+        }
+
+        static void RestaurerOuvertureAuto(Etat etat, bool etatPresent, bool ancienne, List<string> supprimes, Action<string> detail)
+        {
+            try
+            {
+                using (var k = Registry.LocalMachine.CreateSubKey(CheminWinlogon))
+                {
+                    if (etatPresent && etat.WinlogonAvant != null)
+                    {
+                        foreach (var cle in ClesWinlogon)
+                        {
+                            string v;
+                            if (etat.WinlogonAvant.TryGetValue(cle, out v) && v != null) k.SetValue(cle, v);
+                            else k.DeleteValue(cle, false);
+                        }
+                        string present;
+                        etat.WinlogonAvant.TryGetValue("DefaultPassword_present", out present);
+                        if (present == "1") k.SetValue("DefaultPassword", Etat.Deproteger(etat.MotDePasseAvantProtege));
+                        else k.DeleteValue("DefaultPassword", false);
+                        detail("Ouverture automatique de session restaurée.");
+                        return;
+                    }
+
+                    var utilisateur = Convert.ToString(k.GetValue("DefaultUserName"));
+                    var auto = Convert.ToString(k.GetValue("AutoAdminLogon")) == "1";
+                    if (auto && (supprimes.Contains(utilisateur, StringComparer.OrdinalIgnoreCase) || (ancienne && string.Equals(utilisateur, CompteAncien, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        k.SetValue("AutoAdminLogon", "0");
+                        k.DeleteValue("DefaultPassword", false);
+                        detail("Ouverture automatique de session désactivée.");
+                    }
+                }
+            }
+            catch (Exception ex) { detail("Ouverture automatique : " + Outils.Court(ex)); }
+        }
+
+        static void LeverRestrictions(string compte, Action<string> detail)
+        {
+            try
+            {
+                if (!ComptesWindows.Existe(compte)) return;
+                var sid = SidDe(compte);
+                var profil = sid == null ? null : ProfilDe(sid);
+                var ntuser = profil == null ? null : Path.Combine(profil, "NTUSER.DAT");
+                if (ntuser == null || !File.Exists(ntuser)) return;
+
+                var nomRuche = sid;
+                var charge = false;
+                using (var hu = RegistryKey.OpenBaseKey(RegistryHive.Users, RegistryView.Registry64))
+                {
+                    var racine = hu.OpenSubKey(nomRuche, true);
+                    if (racine == null)
+                    {
+                        nomRuche = "CM_Client_Desinstallation";
+                        if (Outils.Lancer("reg.exe", "load \"HKU\\" + nomRuche + "\" \"" + ntuser + "\"", 15000) != 0) return;
+                        charge = true;
+                        racine = hu.OpenSubKey(nomRuche, true);
+                    }
+                    try { if (racine != null) EffacerRestrictions(racine); }
+                    finally
+                    {
+                        if (racine != null) racine.Dispose();
+                        if (charge)
+                        {
+                            GC.Collect(); GC.WaitForPendingFinalizers();
+                            for (var i = 0; i < 4 && Outils.Lancer("reg.exe", "unload \"HKU\\" + nomRuche + "\"", 15000) != 0; i++) Thread.Sleep(500);
+                        }
+                    }
+                }
+                detail("Restrictions Windows levées sur le compte « " + compte + " ».");
+            }
+            catch (Exception ex) { detail("Restrictions : " + Outils.Court(ex)); }
+        }
+
+        static void EffacerRestrictions(RegistryKey racine)
+        {
+            const string sys = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
+            const string exp = @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+            const string cmd = @"Software\Policies\Microsoft\Windows\System";
+
+            Retirer(racine, sys, "DisableTaskMgr"); Retirer(racine, sys, "DisableLockWorkstation"); Retirer(racine, sys, "DisableRegistryTools");
+            Retirer(racine, exp, "NoLogoff"); Retirer(racine, exp, "NoRun"); Retirer(racine, exp, "NoControlPanel"); Retirer(racine, exp, "DisallowRun");
+            Retirer(racine, cmd, "DisableCMD");
+            try { racine.DeleteSubKeyTree(exp + @"\DisallowRun", false); } catch { }
+        }
+
+        static void Retirer(RegistryKey racine, string chemin, string nom)
+        {
+            using (var k = racine.OpenSubKey(chemin, true)) { if (k != null) k.DeleteValue(nom, false); }
+        }
+
+        static string SidDe(string compte)
+        {
+            using (var ctx = new PrincipalContext(ContextType.Machine))
+            using (var u = UserPrincipal.FindByIdentity(ctx, IdentityType.SamAccountName, compte))
+                return u == null || u.Sid == null ? null : u.Sid.Value;
+        }
+
+        static string ProfilDe(string sid)
+        {
+            using (var k = Registry.LocalMachine.OpenSubKey(CheminProfils + "\\" + sid))
+            {
+                var p = k == null ? null : k.GetValue("ProfileImagePath") as string;
+                return string.IsNullOrWhiteSpace(p) ? null : Environment.ExpandEnvironmentVariables(p);
+            }
+        }
+
+        [DllImport("userenv.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool DeleteProfile(string sid, string chemin, string ordinateur);
+
+        static void SupprimerCompte(string compte, Differe diff, Action<string> detail)
+        {
+            try
+            {
+                var sid = SidDe(compte);
+                var profil = sid == null ? null : ProfilDe(sid);
+
+                detail("Suppression du compte Windows « " + compte + " »…");
+                using (var ctx = new PrincipalContext(ContextType.Machine))
+                using (var u = UserPrincipal.FindByIdentity(ctx, IdentityType.SamAccountName, compte))
+                {
+                    if (u != null) u.Delete();
+                }
+                detail("Compte « " + compte + " » supprimé.");
+
+                if (!string.IsNullOrEmpty(sid) && DeleteProfile(sid, profil, null))
+                    detail("Profil de « " + compte + " » supprimé.");
+                else if (!string.IsNullOrEmpty(profil) && Directory.Exists(profil))
+                {
+                    diff.Dossiers.Add(profil);
+                    detail("Profil de « " + compte + " » en cours d'utilisation : reporté au redémarrage.");
+                }
+            }
+            catch (Exception ex)
+            {
+                detail("Compte « " + compte + " » : " + Outils.Court(ex));
+            }
+        }
+
+        static void SupprimerReglesPareFeu(Action<string> detail)
+        {
+            try
+            {
+                var type = Type.GetTypeFromProgID("HNetCfg.FwPolicy2");
+                if (type == null) return;
+                dynamic pol = Activator.CreateInstance(type);
+                var noms = new List<string>();
+                foreach (dynamic r in pol.Rules)
+                {
+                    string app = r.ApplicationName;
+                    string nom = r.Name;
+                    if ((app != null && app.StartsWith(Racine, StringComparison.OrdinalIgnoreCase))
+                        || (nom != null && nom.StartsWith("Cyber Manager", StringComparison.OrdinalIgnoreCase)))
+                        noms.Add(nom);
+                }
+                foreach (var n in noms) pol.Rules.Remove(n);
+                detail("Règles du pare-feu nettoyées.");
+            }
+            catch { }
+        }
+
+        static List<string> ProfilsExistants()
+        {
+            var l = new List<string>();
+            try
+            {
+                using (var k = Registry.LocalMachine.OpenSubKey(CheminProfils))
+                {
+                    if (k == null) return l;
+                    foreach (var nom in k.GetSubKeyNames())
+                        using (var s = k.OpenSubKey(nom))
+                        {
+                            var p = s == null ? null : s.GetValue("ProfileImagePath") as string;
+                            if (string.IsNullOrWhiteSpace(p)) continue;
+                            p = Environment.ExpandEnvironmentVariables(p);
+                            if (Directory.Exists(p)) l.Add(p);
+                        }
+                }
+            }
+            catch { }
+            return l;
+        }
+
+        static void SupprimerOuDifferer(string dossier, Differe diff, Action<string> detail)
+        {
+            if (!Directory.Exists(dossier)) return;
+            if (SupprimerDossier(dossier)) detail("Supprimé : " + dossier);
+            else { diff.Dossiers.Add(dossier); detail("Suppression reportée au redémarrage : " + dossier); }
+        }
+
+        static bool SupprimerDossier(string dossier)
+        {
+            dossier = dossier.TrimEnd('\\');
+            for (var i = 0; i < 3; i++)
+            {
+                if (!Directory.Exists(dossier)) return true;
+                try { Directory.Delete(dossier, true); return true; } catch { }
+                Outils.Lancer("cmd.exe", "/c rmdir /s /q \"" + dossier + "\"", 120000);
+                if (!Directory.Exists(dossier)) return true;
+                Thread.Sleep(1500);
+            }
+            return !Directory.Exists(dossier);
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool MoveFileEx(string existant, string nouveau, int options);
+
+        static bool PlanifierNettoyage(Differe diff, Action<string> detail)
+        {
+            try
+            {
+                Directory.CreateDirectory(Nettoyage);
+                var source = Process.GetCurrentProcess().MainModule.FileName;
+                var exe = Path.Combine(Nettoyage, "CyberManagerUninstall.exe");
+                File.Copy(source, exe, true);
+                File.WriteAllText(Path.Combine(Nettoyage, "nettoyage.json"), new JavaScriptSerializer().Serialize(diff));
+
+                var rc = Outils.Cmd("schtasks.exe", "/Create /TN " + NomTache + " /TR \"\\\"" + exe + "\\\" --nettoyage\" /SC ONSTART /RU SYSTEM /RL HIGHEST /F");
+                if (rc != 0) return false;
+                detail("Nettoyage planifié au prochain démarrage.");
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public static void Nettoyer()
+        {
+            Differe d = null;
+            try { d = new JavaScriptSerializer().Deserialize<Differe>(File.ReadAllText(Path.Combine(Nettoyage, "nettoyage.json"))); }
+            catch { }
+
+            if (d != null)
+            {
+                var reste = new Differe();
+                Action<string> log = m => Journal.Ecrire(m);
+                foreach (var c in d.Comptes) SupprimerCompte(c, reste, log);
+                foreach (var dossier in d.Dossiers)
+                {
+                    if (DossierAutorise(dossier)) SupprimerDossier(dossier);
+                }
+            }
+
+            Outils.Cmd("schtasks.exe", "/Delete /TN " + NomTache + " /F");
+            try
+            {
+                MoveFileEx(Path.Combine(Nettoyage, "CyberManagerUninstall.exe"), null, 4);
+                MoveFileEx(Path.Combine(Nettoyage, "nettoyage.json"), null, 4);
+                MoveFileEx(Nettoyage, null, 4);
+            }
+            catch { }
+        }
+
+        static bool DossierAutorise(string dossier)
+        {
+            try
+            {
+                var d = dossier.TrimEnd('\\');
+                var nom = Path.GetFileName(d);
+                if (string.Equals(nom, "CyberManager", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(nom, "CyberManagerAgent", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(nom, "CyberManagerNettoyage", StringComparison.OrdinalIgnoreCase)) return true;
+                if (ProfilsExistants().Any(p => string.Equals(p.TrimEnd('\\'), d, StringComparison.OrdinalIgnoreCase))) return true;
+                var users = Path.Combine(Environment.GetEnvironmentVariable("SystemDrive") ?? "C:", "Users");
+                return string.Equals(Path.GetDirectoryName(d), users, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+    }
+}
+--- END OF FILE: cyber-manager-installateur/Desinstallation.cs ---
+
+--- START OF FILE: cyber-manager-installateur/FenetreDesinstallation.cs ---
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace CyberManagerInstall
+{
+    /// <summary>Assistant de désinstallation sécurisé : protège rigoureusement les comptes et documents clients.</summary>
+    class FenetreDesinstallation : Form
+    {
+        readonly Entete entete = new Entete { SousTitre = "Désinstallation du poste", Noms = new[] { "Bienvenue", "Confirmation", "Progression", "Terminé" } };
+        readonly Panel corps = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Fond };
+        readonly Panel pied = new Panel { Dock = DockStyle.Bottom, Height = 60, BackColor = Color.White };
+        readonly Panel[] pages = new Panel[4];
+        readonly Bouton prec = new Bouton(false) { Text = "Précédent", Width = 130 };
+        readonly Bouton suiv = new Bouton(true) { Text = "Suivant", Width = 150 };
+        readonly Apercu apercu;
+
+        int page;
+        bool enCours;
+
+        CheckBox chkServeur, chkSupprimerCompte, chkAncienne;
+        BarreViolette barre;
+        Label lblEtape, lblPct, iconeFin, titreFin, texteFin, lblExplication;
+        RichTextBox journal;
+        Panel panneauRedem;
+        Bouton btnMaintenant, btnPlusTard;
+
+        public FenetreDesinstallation(OptionsDesinstallation o)
+        {
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Text = "Cyber Manager : désinstallation du poste";
+            ClientSize = new Size(760, 620);
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            Font = Theme.Police(9);
+            BackColor = Theme.Fond;
+
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            Cursor = Cursors.WaitCursor;
+            try { apercu = Desinstallation.Analyser(); }
+            finally { Cursor = Cursors.Default; }
+
+            for (int i = 0; i < 4; i++) { pages[i] = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Fond, Visible = false }; corps.Controls.Add(pages[i]); }
+
+            var signature = new Label { Text = "Cyber Manager · Désinstallation sécurisée", AutoSize = false, Left = 24, Top = 20, Width = 300, Height = 20, ForeColor = Theme.Gris, BackColor = Color.White };
+            suiv.Left = 760 - 24 - suiv.Width; suiv.Top = 12;
+            prec.Left = suiv.Left - 10 - prec.Width; prec.Top = 12;
+            pied.Controls.AddRange(new Control[] { signature, prec, suiv });
+
+            Controls.Add(corps);
+            Controls.Add(pied);
+            Controls.Add(entete);
+
+            ConstruireBienvenue();
+            ConstruireConfirmation(o);
+            ConstruireProgression();
+            ConstruireFin();
+
+            prec.Click += (s, e) => { if (page == 1) Aller(0); };
+            suiv.Click += (s, e) =>
+            {
+                if (page == 0) Aller(1);
+                else if (page == 1) Confirmer();
+                else if (page == 3) Close();
+            };
+
+            FormClosing += (s, e) => { if (enCours && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+            Aller(0);
+        }
+
+        static Label Lbl(string t, int x, int y, int w, int h, float taille, Color c, FontStyle st = FontStyle.Regular)
+        {
+            return new Label { Text = t, Left = x, Top = y, Width = w, Height = h, AutoSize = false, Font = Theme.Police(taille, st), ForeColor = c, BackColor = Color.White };
+        }
+
+        static Label Pastille(string glyphe, Color fond, Color fore, int taille, int x, int y)
+        {
+            var l = new Label
+            {
+                Text = glyphe, Left = x, Top = y, Width = taille, Height = taille, AutoSize = false, TextAlign = ContentAlignment.MiddleCenter,
+                Font = Theme.Symboles(taille * 0.42f, FontStyle.Bold), ForeColor = fore, BackColor = fond
+            };
+            var gp = new GraphicsPath(); gp.AddEllipse(0, 0, taille - 1, taille - 1);
+            l.Region = new Region(gp);
+            return l;
+        }
+
+        static Carte NouvelleCarte(Panel page, int h)
+        {
+            var c = new Carte { Left = 20, Top = 8, Width = 720, Height = h };
+            page.Controls.Add(c);
+            return c;
+        }
+
+        void ConstruireBienvenue()
+        {
+            var c = NouvelleCarte(pages[0], 432);
+            c.Controls.Add(Pastille("✖", ColorTranslator.FromHtml("#FEE2E2"), Theme.Rouge, 64, 24, 22));
+            c.Controls.Add(Lbl("Désinstaller Cyber Manager", 104, 22, 580, 36, 20, Theme.Texte, FontStyle.Bold));
+            c.Controls.Add(Lbl("Cet assistant retire proprement le verrouillage et les services Cyber Manager.", 106, 60, 580, 24, 10.5f, Theme.Gris));
+
+            c.Controls.Add(Lbl("Ce qui a été détecté sur ce poste", 24, 112, 600, 24, 11, Theme.Violet, FontStyle.Bold));
+
+            var lignes = new List<string>
+            {
+                "Poste : " + (apercu.NomPoste.Length == 0 ? "non enregistré" : "« " + apercu.NomPoste + " »"),
+                "Serveur : " + (apercu.Serveur.Length == 0 ? "—" : apercu.Serveur),
+                "Service Gardien : " + (apercu.ServiceInstalle ? "installé" : "absent"),
+                "Compte utilisé par les clients : " + (apercu.CompteClient.Length == 0 ? "—" : "« " + apercu.CompteClient + " »"),
+                "Session ouverte : " + (apercu.UtilisateurSession.Length == 0 ? "aucune" : "« " + apercu.UtilisateurSession + " »")
+            };
+            var zone = new Panel { Left = 24, Top = 142, Width = 672, Height = 148, BackColor = Theme.VioletClair };
+            zone.Controls.Add(new Label
+            {
+                Left = 14, Top = 10, Width = 644, Height = 130, AutoSize = false, BackColor = Theme.VioletClair, ForeColor = Theme.Texte,
+                Font = Theme.Police(10), Text = string.Join("\r\n", lignes)
+            });
+            c.Controls.Add(zone);
+
+            c.Controls.Add(Lbl("Sécurité garantie : vos comptes et documents personnels sont conservés par défaut.", 24, 306, 672, 24, 10, Theme.Vert, FontStyle.Bold));
+            if (apercu.Rien)
+                c.Controls.Add(Lbl("Aucune installation active n'a été détectée : seuls d'éventuels restes seront nettoyés.", 24, 336, 672, 24, 10, Theme.Orange));
+        }
+
+        void ConstruireConfirmation(OptionsDesinstallation o)
+        {
+            var c = NouvelleCarte(pages[1], 432);
+            c.Controls.Add(Lbl("Confirmation de désinstallation", 16, 10, 600, 28, 14, Theme.Violet, FontStyle.Bold));
+
+            chkServeur = new CheckBox
+            {
+                Text = "Supprimer aussi ce poste de l'interface du serveur", Left = 16, Top = 46, Width = 674, Height = 24, AutoSize = false,
+                Font = Theme.Police(10), BackColor = Color.White, ForeColor = Theme.Texte, Checked = o.SupprimerPosteServeur
+            };
+            c.Controls.Add(chkServeur);
+
+            // Choix explicite : Décoché par défaut pour protéger les documents du client (Règle 4)
+            chkSupprimerCompte = new CheckBox
+            {
+                Text = "Supprimer également le compte Windows client et ses documents personnels",
+                Left = 16, Top = 76, Width = 674, Height = 24, AutoSize = false,
+                Font = Theme.Police(9.5f), BackColor = Color.White, ForeColor = Theme.Rouge,
+                Checked = false // STRICTEMENT DÉCOCHÉ PAR DÉFAUT
+            };
+            c.Controls.Add(chkSupprimerCompte);
+
+            // Bannière de garantie des données
+            var zoneSecu = new Panel { Left = 16, Top = 108, Width = 674, Height = 48, BackColor = ColorTranslator.FromHtml("#F0FDF4") };
+            var lblSecu = new Label
+            {
+                Text = "✔ Par défaut, vos comptes Windows et tous leurs documents (Bureau, Téléchargements, etc.) sont 100 % conservés intacts.",
+                Dock = DockStyle.Fill, Font = Theme.Police(9.5f, FontStyle.Bold), ForeColor = Theme.Vert, BackColor = Color.Transparent, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10, 0, 10, 0)
+            };
+            zoneSecu.Controls.Add(lblSecu);
+            c.Controls.Add(zoneSecu);
+
+            chkSupprimerCompte.CheckedChanged += (s, e) =>
+            {
+                if (chkSupprimerCompte.Checked)
+                {
+                    zoneSecu.BackColor = ColorTranslator.FromHtml("#FEF2F2");
+                    lblSecu.ForeColor = Theme.Rouge;
+                    lblSecu.Text = "⚠ ATTENTION : Le compte client et tous ses documents personnels seront définitivement supprimés !";
+                }
+                else
+                {
+                    zoneSecu.BackColor = ColorTranslator.FromHtml("#F0FDF4");
+                    lblSecu.ForeColor = Theme.Vert;
+                    lblSecu.Text = "✔ Par défaut, vos comptes Windows et tous leurs documents (Bureau, Téléchargements, etc.) sont 100 % conservés intacts.";
+                }
+            };
+
+            var top = 164;
+            if (apercu.AncienneInstallation)
+            {
+                chkAncienne = new CheckBox
+                {
+                    Text = "Ancienne version : désactiver l'ouverture automatique de session",
+                    Left = 16, Top = top, Width = 674, Height = 28, AutoSize = false, Font = Theme.Police(9.5f), BackColor = Color.White, ForeColor = Theme.Orange
+                };
+                c.Controls.Add(chkAncienne);
+                top += 32;
+            }
+
+            c.Controls.Add(Lbl("Opérations effectuées", 16, top, 600, 24, 11, Theme.Violet, FontStyle.Bold));
+            var liste = string.Join("\r\n", new[]
+            {
+                "•  Arrêt et suppression du service Gardien, fermeture de l'Écran de verrouillage",
+                "•  Suppression complète des fichiers du programme (Program Files\\CyberManager)",
+                "•  Restauration de l'ouverture de session normale et levée des restrictions Windows",
+                "•  Suppression des règles de pare-feu et retrait des programmes Windows"
+            });
+            c.Controls.Add(Lbl(liste, 16, top + 24, 674, 90, 9.5f, Theme.Texte));
+        }
+
+        void Confirmer()
+        {
+            var msg = chkSupprimerCompte.Checked
+                ? "ATTENTION : Vous avez demandé la suppression du compte client et de ses fichiers.\r\nVoulez-vous vraiment continuer ?"
+                : "Voulez-vous vraiment désinstaller Cyber Manager de ce poste ?\r\n\r\n(Vos comptes Windows et documents personnels seront conservés intacts.)";
+
+            var choix = MessageBox.Show(this, msg, "Cyber Manager", MessageBoxButtons.YesNo,
+                chkSupprimerCompte.Checked ? MessageBoxIcon.Warning : MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2);
+
+            if (choix == DialogResult.Yes) Lancer();
+        }
+
+        void ConstruireProgression()
+        {
+            var c = NouvelleCarte(pages[2], 432);
+            c.Controls.Add(Lbl("Désinstallation en cours…", 24, 18, 600, 32, 16, Theme.Texte, FontStyle.Bold));
+            lblEtape = Lbl("", 24, 54, 672, 22, 10, Theme.Gris);
+            c.Controls.Add(lblEtape);
+            barre = new BarreViolette { Left = 24, Top = 86, Width = 672 };
+            c.Controls.Add(barre);
+            lblPct = Lbl("0 %", 24, 106, 100, 20, 9, Theme.Violet, FontStyle.Bold);
+            c.Controls.Add(lblPct);
+            journal = new RichTextBox
+            {
+                Left = 24, Top = 134, Width = 672, Height = 272, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = ColorTranslator.FromHtml("#F9FAFB"),
+                Font = new Font("Consolas", 9), DetectUrls = false, TabStop = false
+            };
+            c.Controls.Add(journal);
+        }
+
+        void Ajouter(string m, Color couleur)
+        {
+            journal.SelectionStart = journal.TextLength;
+            journal.SelectionLength = 0;
+            journal.SelectionColor = couleur;
+            journal.AppendText("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + m + "\r\n");
+            journal.ScrollToCaret();
+        }
+
+        async void Lancer()
+        {
+            enCours = true;
+            journal.Clear(); barre.Valeur = 0; lblPct.Text = "0 %"; lblEtape.Text = "Démarrage…";
+            Aller(2);
+
+            var opt = new OptionsDesinstallation
+            {
+                SupprimerPosteServeur = chkServeur.Checked,
+                SupprimerCompteClient = chkSupprimerCompte.Checked, // Transmet fidèlement le choix du gérant
+                TraiterAncienneInstallation = chkAncienne != null && chkAncienne.Checked
+            };
+
+            Action<string, int> progres = (m, p) =>
+            {
+                Journal.Ecrire(m);
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (p < 0) { Ajouter("    " + m, Theme.Gris); return; }
+                        lblEtape.Text = m; barre.Valeur = p; lblPct.Text = p + " %";
+                        Ajouter(m, Theme.Texte);
+                    }));
+                }
+                catch { }
+            };
+
+            Func<string, bool> continuer = question =>
+            {
+                var reponse = false;
+                Invoke((Action)(() =>
+                    reponse = MessageBox.Show(this, question, "Cyber Manager", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes));
+                return reponse;
+            };
+
+            try
+            {
+                var res = await Task.Run(() => Desinstallation.Executer(opt, progres, continuer));
+                enCours = false;
+                Terminer(res);
+            }
+            catch (Exception ex)
+            {
+                Journal.Ecrire("ÉCHEC : " + ex.Message);
+                enCours = false;
+                Ajouter("ÉCHEC : " + ex.Message, Theme.Rouge);
+                Echouer(ex.Message);
+            }
+        }
+
+        void ConstruireFin()
+        {
+            var c = NouvelleCarte(pages[3], 432);
+            iconeFin = Pastille("✔", ColorTranslator.FromHtml("#D1FAE5"), Theme.Vert, 80, 24, 24);
+            c.Controls.Add(iconeFin);
+            titreFin = Lbl("Désinstallation terminée", 124, 28, 570, 36, 18, Theme.Texte, FontStyle.Bold);
+            texteFin = Lbl("", 124, 70, 570, 150, 10, Theme.Gris);
+            c.Controls.Add(titreFin); c.Controls.Add(texteFin);
+
+            panneauRedem = new Panel { Left = 24, Top = 236, Width = 672, Height = 120, BackColor = Theme.VioletClair, Visible = false };
+            lblExplication = new Label
+            {
+                Left = 14, Top = 10, Width = 644, Height = 54, AutoSize = false, BackColor = Theme.VioletClair, ForeColor = Theme.Texte, Font = Theme.Police(9.5f),
+                Text = "Un redémarrage est recommandé pour réinitialiser complètement l'environnement Windows."
+            };
+            btnMaintenant = new Bouton(true) { Text = "Redémarrer maintenant", Left = 14, Top = 72, Width = 190, Height = 34 };
+            btnPlusTard = new Bouton(false) { Text = "Plus tard", Left = 214, Top = 72, Width = 120, Height = 34 };
+            panneauRedem.Controls.AddRange(new Control[] { lblExplication, btnMaintenant, btnPlusTard });
+            c.Controls.Add(panneauRedem);
+
+            c.Controls.Add(Lbl("Journal : " + Journal.Fichier, 24, 396, 672, 20, 8.5f, Theme.Gris));
+
+            btnMaintenant.Click += (s, e) => Redemarrer();
+            btnPlusTard.Click += (s, e) => { btnPlusTard.Enabled = false; lblExplication.Text = "Redémarrage reporté. Le poste est prêt pour une utilisation normale."; };
+        }
+
+        void Terminer(ResultatDesinstallation res)
+        {
+            iconeFin.Text = "✔"; iconeFin.BackColor = ColorTranslator.FromHtml("#D1FAE5"); iconeFin.ForeColor = Theme.Vert;
+            titreFin.Text = "Désinstallation terminée";
+            texteFin.ForeColor = Theme.Texte;
+            texteFin.Text = "Cyber Manager a été retiré de ce poste.\r\n\r\n" + string.Join("\r\n\r\n", res.Resume);
+            panneauRedem.Visible = res.RedemarrageNecessaire;
+            Aller(3);
+        }
+
+        void Echouer(string message)
+        {
+            iconeFin.Text = "⚠"; iconeFin.BackColor = ColorTranslator.FromHtml("#FEE2E2"); iconeFin.ForeColor = Theme.Rouge;
+            titreFin.Text = "La désinstallation n'a pas abouti";
+            texteFin.ForeColor = Theme.Rouge;
+            texteFin.Text = message;
+            panneauRedem.Visible = false;
+            Aller(3);
+        }
+
+        static void Redemarrer()
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("shutdown.exe", "/r /t 5 /c \"Cyber Manager : redémarrage pour terminer la désinstallation\"")
+                { CreateNoWindow = true, UseShellExecute = false });
+            }
+            catch (Exception ex) { Journal.Ecrire("Redémarrage impossible : " + ex.Message); }
+        }
+
+        void Aller(int n)
+        {
+            page = n;
+            for (int i = 0; i < pages.Length; i++) pages[i].Visible = i == n;
+            entete.Etape = n;
+            entete.Invalidate();
+
+            prec.Visible = n == 1;
+            suiv.Enabled = n != 2;
+            suiv.Text = n == 0 ? "Suivant" : n == 1 ? "Désinstaller" : n == 2 ? "Désinstallation…" : "Fermer";
+        }
+    }
+}
+--- END OF FILE: cyber-manager-installateur/FenetreDesinstallation.cs ---
+

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AgentVersion;
 use App\Models\CyberSetting;
 use App\Models\Poste;
+use App\Services\CarnetServeur;
 use App\Services\CodeInstallation;
 use App\Services\ReseauService;
 use Illuminate\Http\JsonResponse;
@@ -32,7 +33,7 @@ class InstallationController extends Controller
         return str_replace('/', DIRECTORY_SEPARATOR, $chemin);
     }
 
-private function versionInstall(): ?AgentVersion
+    private function versionInstall(): ?AgentVersion
     {
         $v = AgentVersion::generale() ?? AgentVersion::pilote() ?? AgentVersion::orderByDesc('id')->first();
         if ($v) {
@@ -191,8 +192,8 @@ private function versionInstall(): ?AgentVersion
             'peutTelecharger' => $exeOk && $zipOk,
             'nomExe'          => self::EXE,
             'code'            => $this->codeInstallation(),
-            'totalPostes'     => $totalPostes,          // NOUVEAU
-            'postesCetteSemaine' => $postesCetteSemaine, // NOUVEAU
+            'totalPostes'     => $totalPostes,
+            'postesCetteSemaine' => $postesCetteSemaine,
             'assistant'       => [
                 'maxId'        => (int) Poste::max('id'),
                 'urlPostes'    => route('parametres.installation.postes'),
@@ -219,11 +220,19 @@ private function versionInstall(): ?AgentVersion
             return back()->withErrors(['global' => 'Impossible de préparer le fichier à télécharger.']);
         }
 
+        $port   = (int) $request->getPort();
+        $carnet = CarnetServeur::instantane($port > 0 ? $port : null);
+
         $zip->addFile($exe, self::EXE);
+        // « server_url » : l'adresse proposée en premier ; « adresses » : TOUTES les adresses du serveur
+        // (le poste les essaie toutes, il n'est plus lié à une seule carte réseau).
         $zip->addFromString('serveur.json', json_encode([
-            'server_url' => ReseauService::urlServeur((int) $request->getPort()),
+            'server_url' => ReseauService::urlServeur($port),
+            'adresses'   => $carnet['adresses'],
+            'udp_port'   => $carnet['udp_port'],
+            'ports'      => $carnet['ports_balayage'],
             'nom_cyber'  => CyberSetting::tous()['nom_cyber'] ?? 'Cyber Manager',
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         $zip->addFromString('LISEZMOI.txt',
             "1. Extrayez ce dossier (clic droit > Extraire tout) puis copiez-le sur le poste.\r\n"
             . "2. Gardez les deux fichiers ensemble dans le meme dossier.\r\n"
@@ -294,12 +303,14 @@ private function versionInstall(): ?AgentVersion
     }
 
     // ------------------------------------------------------------------
-    // Endpoints appelés par l'installateur (inchangés)
+    // Endpoints appelés par l'installateur
     // ------------------------------------------------------------------
 
     public function info(): JsonResponse
     {
-        $v = $this->versionInstall();
+        $v      = $this->versionInstall();
+        $port   = (int) request()->getPort();
+        $carnet = CarnetServeur::instantane($port > 0 ? $port : null);
 
         return response()->json([
             'cyber_manager' => true,
@@ -308,6 +319,8 @@ private function versionInstall(): ?AgentVersion
             'sha256_ecran'  => $v && $v->fichierExiste() ? strtolower($v->sha256) : null,
             'gardien'       => is_file($this->chemin(self::GARDIEN)),
             'webview2'      => is_file($this->chemin(self::WEBVIEW)),
+            'adresses'      => $carnet['adresses'],
+            'udp_port'      => $carnet['udp_port'],
         ]);
     }
 

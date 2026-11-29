@@ -21,7 +21,7 @@
                 </div>
 
                 <p class="leading-relaxed">
-                    Cliquez sur le bouton ci-dessus : Cyber Manager analyse votre câble ou réseau Wi-Fi, trouve l'adresse de votre boîtier et teste son port d'échange (8728).
+                    Cliquez sur le bouton ci-dessus : Cyber Manager analyse vos cartes réseau (câble et Wi-Fi), trouve l'adresse de votre boîtier et teste son port d'échange (8728).
                 </p>
 
                 <div x-show="detectionMessage" x-cloak
@@ -35,7 +35,6 @@
                     <span x-text="detectionMessage"></span>
                 </div>
 
-                {{-- Explications simples des identifiants demandés --}}
                 <div class="pt-2 border-t border-violet-200/60 dark:border-violet-900/40 text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
                     <p><strong>Identifiant & Mot de passe :</strong> Ce sont les accès de connexion au logiciel <em>Winbox</em> de votre boîtier MikroTik (d'usine : utilisateur <code>admin</code>, mot de passe vide ou noté sur l'étiquette sous le boîtier).</p>
                     <p>💡 <em>Si vous gérez exclusivement des ordinateurs fixes (PC) et aucun Wi-Fi, vous pouvez laisser ces champs vides.</em></p>
@@ -83,37 +82,40 @@
         </div>
     </x-portail.carte>
 
-    {{-- CARTE 2 : REDIRECTION DU SERVEUR SUR LE RÉSEAU --}}
-    <x-portail.carte titre="Adresse du serveur pour les téléphones" aide="Adresse utilisée par les clients pour charger la page de connexion avant d'accéder à Internet." icone="globe">
+    {{-- CARTE 2 : NOM D'ACCÈS DU CYBER (PERSONNEL & CLIENTS) --}}
+    <x-portail.carte titre="Nom d'accès local du Cybercafé" aide="Nom mémorisable sans chiffre utilisé par le personnel pour ouvrir l'interface et par les téléphones pour le Wi-Fi." icone="globe">
         <div class="space-y-4">
             <div>
-                <label for="f-domaine" class="{{ $label }}">Nom de domaine simplifié (facultatif)</label>
+                <label for="f-domaine" class="{{ $label }}">Nom d'accès local du serveur (ex : cyber.lan)</label>
                 <div class="flex">
                     <span class="inline-flex items-center rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 px-3 text-sm text-slate-500">http://</span>
                     <input id="f-domaine" type="text" name="portail_domaine" x-model="form.portail_domaine" maxlength="100"
-                           placeholder="portail.cyber"
+                           placeholder="cyber.lan"
                            autocomplete="off" autocapitalize="off" spellcheck="false" class="{{ $champ }} rounded-l-none font-mono">
                 </div>
-                <p class="mt-1 text-xs text-slate-500">Nom mémorisable écrit automatiquement dans le DNS du routeur (ex : portail.cyber).</p>
+                <div class="mt-2 text-xs text-slate-500 space-y-1">
+                    <p>• <strong>Pour vos personnels (PC de caisse) :</strong> ils tapent simplement ce nom dans leur navigateur pour se connecter à Cyber Manager.</p>
+                    <p>• <strong>Pour les smartphones Wi-Fi :</strong> ils sont automatiquement dirigés vers <code>nom/portail</code> pour entrer leur ticket.</p>
+                </div>
             </div>
 
             <div>
-                <span class="{{ $label }}">Adresse IP de cet ordinateur (Serveur)</span>
+                <span class="{{ $label }}">Adresse IP actuelle de ce serveur</span>
                 <input type="text" readonly value="{{ $ipServeur ?? 'Non détectée' }}"
                        class="w-full rounded-lg border-slate-200 bg-slate-50 font-mono text-sm {{ $ipServeur ? 'text-slate-800' : 'text-rose-600' }}">
                 <details class="mt-2 text-xs text-slate-600 dark:text-slate-400" @if ($errors->has('portail_ip_serveur') || $ipManuelle) open @endif>
-                    <summary class="cursor-pointer font-semibold text-violet-700 hover:underline">Définir une adresse IP manuellement si plusieurs cartes réseau sont actives</summary>
+                    <summary class="cursor-pointer font-semibold text-violet-700 hover:underline">Forcer une adresse IP manuellement si besoin</summary>
                     <div class="mt-2">
                         <input type="text" name="portail_ip_serveur" value="{{ old('portail_ip_serveur', $ipManuelle) }}" inputmode="decimal"
                                placeholder="Laisser vide pour la détection automatique" autocomplete="off" class="{{ $champ }} font-mono">
-                        <p class="mt-1">Renseignez ce champ uniquement si vous possédez plusieurs cartes réseau et souhaitez forcer l'IP visible des clients.</p>
+                        <p class="mt-1">Renseignez ce champ uniquement si vous souhaitez imposer une IP fixe au lieu de la détection automatique.</p>
                     </div>
                 </details>
             </div>
 
             @if ($urlIp)
                 <div>
-                    <span class="{{ $label }}">Lien direct de redirection</span>
+                    <span class="{{ $label }}">Lien direct de secours</span>
                     <div class="flex gap-2">
                         <input type="text" readonly value="{{ $urlIp }}" class="w-full rounded-lg border-slate-200 bg-slate-50 font-mono text-xs text-slate-700">
                         <button type="button" @click="cmCopy(@js($urlIp))" class="{{ $bouton2 }} shrink-0 !px-3">

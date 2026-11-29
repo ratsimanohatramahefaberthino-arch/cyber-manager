@@ -11,8 +11,11 @@ use Illuminate\Support\Facades\DB;
  */
 final class PortailConfig
 {
-    /** Nom proposé tant que le gérant n'en a pas choisi un. */
-    public const DOMAINE_DEFAUT = 'portail.izara';
+    /**
+     * Aucun nom de portail n'est figé dans le code (Règle 1) : tant que le gérant n'en a pas choisi un,
+     * PortailSynchroniseur en génère un à partir de l'identité du serveur et le mémorise.
+     */
+    public const DOMAINE_DEFAUT = '';
 
     /**
      * Polices proposées : pile CSS => libellé.

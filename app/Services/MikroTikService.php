@@ -8,8 +8,15 @@ use RuntimeException;
 
 class MikroTikService
 {
+    /** Commentaire posé sur les entrées walled garden gérées par Cyber Manager. */
+    public const COMMENTAIRE_WG = 'Cyber Manager - Portail Captif';
+
+    /** Taille maximale prudente du contenu d'un fichier écrit par l'API (limite des anciennes versions de RouterOS). */
+    private const TAILLE_MAX_REDIRECTION = 3900;
+
     private ?MikrotikConnection $connection = null;
     private bool $loggedIn = false;
+    private int $profondeurSession = 0;
     private array $config;
 
     public function __construct(array $config = [])
@@ -74,6 +81,25 @@ class MikroTikService
         $this->loggedIn   = false;
     }
 
+    /**
+     * Exécute plusieurs commandes dans UNE seule connexion (un seul login) au lieu d'une connexion par commande.
+     * Moins de poignées de main = moins de risques d'échec partiel sur un chemin Wi-Fi ou NAT.
+     * La connexion est fermée à la fin, même en cas d'erreur.
+     */
+    public function enSession(callable $travail): mixed
+    {
+        $this->profondeurSession++;
+
+        try {
+            return $travail($this);
+        } finally {
+            $this->profondeurSession--;
+            if ($this->profondeurSession === 0) {
+                $this->disconnect();
+            }
+        }
+    }
+
     public function testConnection(): array
     {
         $identity = $this->query('/system/identity/print');
@@ -119,12 +145,21 @@ class MikroTikService
 
     private function send(array $words): array
     {
-        $this->login();
-        $reply = $this->connection()->sendSentence($words);
+        try {
+            $this->login();
+            $reply = $this->connection()->sendSentence($words);
+        } catch (\Throwable $e) {
+            // Erreur de liaison : l'état du flux n'est plus fiable, on repart d'une connexion propre.
+            $this->disconnect();
+            throw $e;
+        }
 
         if ($this->replyHasTrap($reply)) {
             $msg = $this->extractTrapMessage($reply);
-            $this->disconnect();
+            // Un « trap » ordinaire laisse la connexion saine ; seul « fatal » (ou l'absence de session) la ferme.
+            if ($this->replyHasFatal($reply) || $this->profondeurSession === 0) {
+                $this->disconnect();
+            }
             throw new RuntimeException('MikroTik ' . ($words[0] ?? '?') . ' : ' . $msg);
         }
 
@@ -134,14 +169,18 @@ class MikroTikService
                 $records[] = $item['attributes'];
             }
         }
-        $this->disconnect();
+
+        if ($this->profondeurSession === 0) {
+            $this->disconnect();
+        }
+
         return $records;
     }
 
     // -----------------------------------------------------------------
     // Méthodes existantes (Hotspot, DHCP, etc.)
     // -----------------------------------------------------------------
-    
+
     public function listHotspotUsers(): array { return $this->query('/ip/hotspot/user/print'); }
     public function listHotspotActive(): array { return $this->query('/ip/hotspot/active/print'); }
     public function listHotspotProfiles(): array { return $this->query('/ip/hotspot/user/profile/print'); }
@@ -283,56 +322,58 @@ class MikroTikService
     }
 
     // -----------------------------------------------------------------
-    // MÉTHODES RÉSEAU (100% PHP Natif, sans dépendre de l'extension sockets)
+    // MÉTHODES RÉSEAU (100% PHP natif)
     // -----------------------------------------------------------------
 
+    /**
+     * Adresse de CE PC « face au routeur », déterminée par un test réel : on se connecte à l'API du routeur
+     * et on lit l'adresse locale de la connexion. Si le routeur n'est pas joignable, on ne devine plus :
+     * repli sur une carte du même sous-réseau (masque réel de la carte), sinon null.
+     */
     public function detecterIpLocaleVersRouteur(): ?string
     {
-        $hoteRouteur = $this->config['host'] ?? null;
-        if (!$hoteRouteur) return null;
+        $hoteRouteur = (string) ($this->config['host'] ?? '');
+        if ($hoteRouteur === '') return null;
 
         $port = (int) ($this->config['port'] ?? 8728);
 
-        // 1. Tente par flux natif UDP (standard PHP sans extension optionnelle)
-        try {
-            $sock = @stream_socket_client("udp://{$hoteRouteur}:{$port}", $errno, $errstr, 1);
-            if ($sock) {
-                $nom = (string) @stream_socket_get_name($sock, false);
-                @fclose($sock);
-                $ip = explode(':', $nom)[0] ?? '';
-                if (!empty($ip) && $ip !== '0.0.0.0' && !str_starts_with($ip, '127.') && !str_starts_with($ip, '169.254.')) {
-                    return $ip;
-                }
-            }
-        } catch (\Throwable) {}
+        $ip = ReseauService::ipFaisantFaceA($hoteRouteur, $port, 2.0);
+        if ($ip !== null) return $ip;
 
-        // 2. Tente par socket_create si l'extension php_sockets est activée
-        if (function_exists('socket_create')) {
-            $sock = @socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
-            if ($sock) {
-                if (@socket_connect($sock, $hoteRouteur, $port)) {
-                    @socket_getsockname($sock, $ipLocale);
-                    @socket_close($sock);
-                    if (!empty($ipLocale) && $ipLocale !== '0.0.0.0' && !str_starts_with($ipLocale, '127.') && !str_starts_with($ipLocale, '169.254.')) {
-                        return $ipLocale;
-                    }
-                }
-                @socket_close($sock);
-            }
-        }
-
-        // 3. Repli : trouve l'adresse IPv4 locale du même sous-réseau
-        $partiesRouteur = explode('.', $hoteRouteur);
-        if (count($partiesRouteur) === 4) {
-            $prefixe3 = "{$partiesRouteur[0]}.{$partiesRouteur[1]}.{$partiesRouteur[2]}.";
-            foreach (ReseauService::toutes() as $ipLocale) {
-                if (str_starts_with($ipLocale, $prefixe3)) {
-                    return $ipLocale;
-                }
+        foreach (ReseauService::adresses() as $carte) {
+            if ($this->memeReseau($carte['ip'], $hoteRouteur, $carte['masque'])) {
+                return $carte['ip'];
             }
         }
 
         return null;
+    }
+
+    private function memeReseau(string $ipLocale, string $ipDistante, ?string $masque): bool
+    {
+        $a = ip2long($ipLocale);
+        $b = ip2long($ipDistante);
+        $m = ip2long($masque ?: '255.255.255.0');
+
+        if ($a === false || $b === false || $m === false) return false;
+
+        return ($a & $m) === ($b & $m);
+    }
+
+    private function ipDansReseau(string $ip, string $cidr): bool
+    {
+        [$base, $prefixe] = array_pad(explode('/', $cidr), 2, '');
+        $a = ip2long($ip);
+        $b = ip2long($base);
+
+        if ($a === false || $b === false || $prefixe === '' || !ctype_digit($prefixe)) return false;
+
+        $p = (int) $prefixe;
+        if ($p < 0 || $p > 32) return false;
+
+        $masque = $p === 0 ? 0 : ((~0 << (32 - $p)) & 0xFFFFFFFF);
+
+        return ($a & $masque) === ($b & $masque);
     }
 
     public function nettoyerReglesObsolètesPortail(): void
@@ -354,50 +395,108 @@ class MikroTikService
         }
     }
 
+    /**
+     * Walled garden pour l'adresse donnée ET pour toutes les autres adresses de ce PC :
+     * un client non authentifié doit pouvoir joindre le serveur quelle que soit la carte par laquelle il arrive.
+     */
     public function configurerWalledGarden(string $ip, string $port = '80'): void
     {
-        $existantes = $this->queryFiltered('/ip/hotspot/walled-garden/ip/print', [
-            'dst-address' => $ip,
-            'dst-port'    => $port,
-        ]);
+        $ips = array_values(array_unique(array_merge([$ip], ReseauService::toutes())));
+        $this->synchroniserWalledGarden($ips, $port);
+    }
 
-        if (empty($existantes)) {
+    /**
+     * Réconcilie le walled garden : crée les entrées manquantes et RETIRE celles (posées par Cyber Manager)
+     * qui ne correspondent plus à une adresse actuelle du serveur. C'était l'origine de l'ancienne IP restée en place.
+     *
+     * @param string[] $ips
+     */
+    public function synchroniserWalledGarden(array $ips, string $port): void
+    {
+        $ips = array_values(array_unique(array_filter(array_map('strval', $ips))));
+
+        $presentes = [];
+        foreach ($this->query('/ip/hotspot/walled-garden/ip/print') as $wg) {
+            if (($wg['comment'] ?? '') !== self::COMMENTAIRE_WG) continue;
+
+            $dst  = (string) ($wg['dst-address'] ?? '');
+            $cle  = $dst . ':' . ($wg['dst-port'] ?? '');
+            $garde = in_array($dst, $ips, true)
+                && (string) ($wg['dst-port'] ?? '') === $port
+                && !isset($presentes[$cle]);
+
+            if ($garde) {
+                $presentes[$cle] = true;
+                continue;
+            }
+            if (isset($wg['.id'])) {
+                $this->queryWithId('/ip/hotspot/walled-garden/ip/remove', $wg['.id']);
+            }
+        }
+
+        foreach ($ips as $ip) {
+            if (isset($presentes[$ip . ':' . $port])) continue;
+
             $this->query('/ip/hotspot/walled-garden/ip/add', [
                 'dst-address' => $ip,
                 'dst-port'    => $port,
                 'protocol'    => 'tcp',
                 'action'      => 'accept',
-                'comment'     => 'Cyber Manager - Portail Captif',
+                'comment'     => self::COMMENTAIRE_WG,
             ]);
         }
     }
 
-    public function installerRedirectionHotspot(string $urlPortail): bool
+    /**
+     * Écrit la page de connexion du HotSpot : elle ne contient plus UNE adresse figée, mais la liste des adresses
+     * du serveur. Le téléphone teste chacune (3 s maximum) et va vers la première qui répond. Si aucune ne répond,
+     * la page affiche un formulaire de ticket local : les tickets (utilisateurs HotSpot) fonctionnent sans le serveur.
+     *
+     * @param string[] $bases URL de base (http://ip[:port]) ; si vide, déduites de l'URL du portail et des cartes de ce PC
+     */
+    public function installerRedirectionHotspot(string $urlPortail, array $bases = []): bool
     {
+        $p      = parse_url($urlPortail);
+        $chemin = (isset($p['path']) && $p['path'] !== '') ? $p['path'] : '/portail';
+
+        if ($bases === []) {
+            $hote = (string) ($p['host'] ?? '');
+            if ($hote === '') return false;
+
+            $port   = (int) ($p['port'] ?? 80);
+            $bases  = [($p['scheme'] ?? 'http') . '://' . $hote . ($port !== 80 ? ':' . $port : '')];
+            foreach (ReseauService::urlsServeur($port) as $u) {
+                if (!in_array($u, $bases, true)) $bases[] = $u;
+            }
+        }
+
+        $bases = array_values(array_unique($bases));
+
+        $contenu = $this->construirePageConnexion($bases, $chemin);
+        while (strlen($contenu) > self::TAILLE_MAX_REDIRECTION && count($bases) > 1) {
+            array_pop($bases);
+            $contenu = $this->construirePageConnexion($bases, $chemin);
+        }
+
         $profils = $this->query('/ip/hotspot/profile/print');
         $htmlDir = 'flash/hotspot';
-        foreach ($profils as $p) {
-            if (!empty($p['html-directory'])) {
-                $htmlDir = $p['html-directory'];
+        foreach ($profils as $profil) {
+            if (!empty($profil['html-directory'])) {
+                $htmlDir = $profil['html-directory'];
                 break;
             }
         }
 
         $cheminFichier = trim($htmlDir, '/') . '/login.html';
 
-        $contenu = '<!DOCTYPE html>' . "\n"
-            . '<html><head><meta charset="utf-8">' . "\n"
-            . '<meta http-equiv="refresh" content="0; url=' . $urlPortail . '?mac=$(mac)&ip=$(ip)&link-login-only=$(link-login-only-esc)&link-orig=$(link-orig-esc)&error=$(error-esc)">' . "\n"
-            . '<script type="text/javascript">' . "\n"
-            . 'window.location.href="' . $urlPortail . '?mac=$(mac)&ip=$(ip)&link-login-only="+encodeURIComponent("$(link-login-only)")+"&link-orig="+encodeURIComponent("$(link-orig)")+"&error="+encodeURIComponent("$(error)");' . "\n"
-            . '</script></head>' . "\n"
-            . '<body style="background:#0f172a;color:#fff;text-align:center;padding-top:40px;font-family:sans-serif;">' . "\n"
-            . '<p>Connexion au portail Wi-Fi en cours...</p>' . "\n"
-            . '</body></html>';
-
         try {
             $fichiers = $this->queryFiltered('/file/print', ['name' => $cheminFichier]);
+
             if (!empty($fichiers) && isset($fichiers[0]['.id'])) {
+                // Contenu identique : on ne réécrit pas (la mémoire flash du routeur s'use).
+                if (isset($fichiers[0]['contents']) && $fichiers[0]['contents'] === $contenu) {
+                    return true;
+                }
                 $this->queryWithId('/file/set', $fichiers[0]['.id'], ['contents' => $contenu]);
             } else {
                 $this->query('/file/add', ['name' => $cheminFichier, 'contents' => $contenu]);
@@ -408,28 +507,73 @@ class MikroTikService
         }
     }
 
+    /** @param string[] $bases */
+    private function construirePageConnexion(array $bases, string $chemin): string
+    {
+        $modele = <<<'HTML'
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wi-Fi</title>
+<style>body{font-family:sans-serif;background:#0f172a;color:#fff;text-align:center;padding:32px 16px}input,button{display:block;width:100%;max-width:300px;margin:8px auto;padding:12px;border-radius:8px;border:0;font-size:16px;box-sizing:border-box}button{background:#ffb020}</style></head><body>
+<p id="a">Connexion au portail Wi-Fi...</p>
+<div id="s" style="display:none"><p>Portail indisponible. Entrez votre ticket :</p>
+<form name="login" action="$(link-login-only)" method="post" $(if chap-id)onSubmit="return doLogin()"$(endif)>
+<input type="hidden" name="dst" value="$(link-orig)"><input type="hidden" name="popup" value="true">
+<input name="username" placeholder="Identifiant" autocapitalize="off"><input name="password" type="password" placeholder="Mot de passe"><button>Connexion</button></form>
+<form name="sendin" action="$(link-login-only)" method="post"><input type="hidden" name="username"><input type="hidden" name="password"><input type="hidden" name="dst" value="$(link-orig)"><input type="hidden" name="popup" value="true"></form></div>
+<script src="/md5.js"></script>
+<script>
+function doLogin(){$(if chap-id)document.sendin.username.value=document.login.username.value;document.sendin.password.value=hexMD5('$(chap-id)'+document.login.password.value+'$(chap-challenge)');document.sendin.submit();return false;$(else)return true;$(endif)}
+var B=__BASES__,P="__CHEMIN__",Q="mac=$(mac)&ip=$(ip)&link-login-only=$(link-login-only-esc)&link-orig=$(link-orig-esc)&error=$(error-esc)";
+function go(b){location.replace(b+P+"?"+Q)}
+function fin(){document.getElementById("a").style.display="none";document.getElementById("s").style.display="block"}
+if(!window.fetch||!window.AbortController){go(B[0])}else{var ok=0,n=B.length;
+B.forEach(function(b){var k=new AbortController(),t=setTimeout(function(){k.abort()},3000);
+fetch(b+"/api/sante?t="+Date.now(),{mode:"no-cors",cache:"no-store",signal:k.signal}).then(function(){clearTimeout(t);if(!ok){ok=1;go(b)}},function(){if(--n==0&&!ok)fin()})})}
+</script></body></html>
+HTML;
+
+        return str_replace(
+            ['__BASES__', '__CHEMIN__'],
+            [json_encode(array_values($bases), JSON_UNESCAPED_SLASHES), addslashes($chemin)],
+            $modele
+        );
+    }
+
+    /**
+     * Fait pointer le DNS distribué par le DHCP vers le routeur, mais UNIQUEMENT sur les réseaux DHCP
+     * qui portent le HotSpot. Plus d'hypothèse sur le nom de l'interface WAN (« ether1 ») : on part
+     * de l'interface réellement utilisée par le HotSpot.
+     */
     public function verifierEtAjusterDhcpDns(): void
     {
-        $networks = $this->query('/ip/dhcp-server/network/print');
-        $adresses = $this->query('/ip/address/print');
+        $interfaces = [];
+        foreach ($this->query('/ip/hotspot/print') as $hs) {
+            if (!empty($hs['interface'])) $interfaces[$hs['interface']] = true;
+        }
+        if ($interfaces === []) return;
 
-        $routeurIp = null;
-        foreach ($adresses as $adr) {
-            $ipNet = explode('/', $adr['address'] ?? '')[0] ?? '';
-            if ($ipNet && !str_starts_with($ipNet, '127.') && ($adr['interface'] ?? '') !== 'ether1') {
-                $routeurIp = $ipNet;
-                break;
+        $routeurs = [];
+        foreach ($this->query('/ip/address/print') as $adr) {
+            if (($adr['disabled'] ?? 'false') === 'true') continue;
+            if (!isset($interfaces[$adr['interface'] ?? ''])) continue;
+
+            $ipRouteur = explode('/', (string) ($adr['address'] ?? ''))[0] ?? '';
+            if ($ipRouteur !== '' && !str_starts_with($ipRouteur, '127.')) {
+                $routeurs[] = ['ip' => $ipRouteur, 'cidr' => (string) $adr['address']];
             }
         }
+        if ($routeurs === []) return;
 
-        if (!$routeurIp) return;
+        foreach ($this->query('/ip/dhcp-server/network/print') as $net) {
+            if (!isset($net['.id'])) continue;
 
-        foreach ($networks as $net) {
-            $dnsCourant = $net['dns-server'] ?? '';
-            if (!str_contains($dnsCourant, $routeurIp) && isset($net['.id'])) {
-                $this->queryWithId('/ip/dhcp-server/network/set', $net['.id'], [
-                    'dns-server' => $routeurIp,
-                ]);
+            foreach ($routeurs as $r) {
+                if (!$this->ipDansReseau($r['ip'], (string) ($net['address'] ?? ''))) continue;
+
+                $dns = array_map('trim', explode(',', (string) ($net['dns-server'] ?? '')));
+                if (!in_array($r['ip'], $dns, true)) {
+                    $this->queryWithId('/ip/dhcp-server/network/set', $net['.id'], ['dns-server' => $r['ip']]);
+                }
+                break;
             }
         }
     }
@@ -511,7 +655,7 @@ class MikroTikService
         } catch (\Throwable) {
         }
     }
-    
+
     // Helpers
     private function replyHasDone(array $reply): bool
     {
@@ -522,6 +666,12 @@ class MikroTikService
     private function replyHasTrap(array $reply): bool
     {
         foreach ($reply as $item) if ($item['type'] === '!trap' || $item['type'] === '!fatal') return true;
+        return false;
+    }
+
+    private function replyHasFatal(array $reply): bool
+    {
+        foreach ($reply as $item) if ($item['type'] === '!fatal') return true;
         return false;
     }
 
@@ -545,7 +695,9 @@ class MikroTikService
 
         if (!empty($existantes)) {
             $id = $existantes[0]['.id'];
-            $this->queryWithId('/ip/dns/static/set', $id, ['address' => $ip]);
+            if (($existantes[0]['address'] ?? '') !== $ip) {
+                $this->queryWithId('/ip/dns/static/set', $id, ['address' => $ip]);
+            }
         } else {
             $this->query('/ip/dns/static/add', [
                 'name'    => $domaine,
