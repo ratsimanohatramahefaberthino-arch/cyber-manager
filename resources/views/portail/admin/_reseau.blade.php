@@ -4,12 +4,12 @@
     <x-portail.carte titre="Liaison avec le routeur MikroTik" aide="Permet à Cyber Manager de piloter le Wi-Fi, couper les connexions expirées et rediriger les clients." icone="key">
         <div class="space-y-4">
 
-            {{-- Bloc d'assistance intelligente Zéro Terminal --}}
+            {{-- Bloc de détection intelligente Zéro Terminal --}}
             <div class="rounded-xl border border-violet-200 bg-violet-50/80 p-4 text-xs text-slate-800 space-y-3 dark:border-violet-900/50 dark:bg-violet-950/30 dark:text-violet-200">
-                <div class="flex items-center justify-between">
+                <div class="flex flex-wrap items-center justify-between gap-2">
                     <p class="font-bold text-violet-950 dark:text-violet-100 text-sm flex items-center gap-1.5">
                         <x-icone nom="wifi" class="h-4 w-4 text-violet-600" />
-                        Détection automatique de votre boîtier MikroTik
+                        Détection automatique de votre équipement
                     </p>
                     <button type="button" @click="scannerRouteur()" :disabled="detectionEnCours"
                             class="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 font-bold text-white shadow hover:bg-violet-700 disabled:opacity-50">
@@ -21,7 +21,7 @@
                 </div>
 
                 <p class="leading-relaxed">
-                    Cliquez sur le bouton ci-dessus : Cyber Manager analyse vos cartes réseau (câble et Wi-Fi), trouve l'adresse de votre boîtier et teste son port d'échange (8728).
+                    Cyber Manager analyse toutes vos cartes physiques (câble Ethernet et Wi-Fi) et vérifie l'accès à l'API MikroTik (port 8728).
                 </p>
 
                 <div x-show="detectionMessage" x-cloak
@@ -35,15 +35,34 @@
                     <span x-text="detectionMessage"></span>
                 </div>
 
-                <div class="pt-2 border-t border-violet-200/60 dark:border-violet-900/40 text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
-                    <p><strong>Identifiant & Mot de passe :</strong> Ce sont les accès de connexion au logiciel <em>Winbox</em> de votre boîtier MikroTik (d'usine : utilisateur <code>admin</code>, mot de passe vide ou noté sur l'étiquette sous le boîtier).</p>
-                    <p>💡 <em>Si vous gérez exclusivement des ordinateurs fixes (PC) et aucun Wi-Fi, vous pouvez laisser ces champs vides.</em></p>
-                </div>
+                {{-- Liste dynamique des cartes physiques détectées --}}
+                <template x-if="interfaces.length > 0">
+                    <div class="mt-2 space-y-1.5 pt-2 border-t border-violet-200/60 dark:border-violet-900/40">
+                        <p class="font-semibold text-slate-700 dark:text-slate-300">Cartes réseau détectées sur ce PC :</p>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <template x-for="(c, idx) in interfaces" :key="idx">
+                                <div class="flex items-center justify-between rounded-lg bg-white p-2 border border-slate-200 shadow-2xs text-[11px] dark:bg-slate-900 dark:border-slate-800">
+                                    <div class="min-w-0 pr-2">
+                                        <div class="font-bold truncate text-slate-800 dark:text-slate-200" x-text="c.nom"></div>
+                                        <div class="text-slate-500 font-mono" x-text="'IP : ' + c.ip"></div>
+                                        <div class="text-slate-500 font-mono" x-text="c.passerelle ? ('Passerelle : ' + c.passerelle) : 'Sans passerelle'"></div>
+                                    </div>
+                                    <template x-if="c.passerelle">
+                                        <button type="button" @click="appliquerPasserelle(c.passerelle)"
+                                                class="shrink-0 rounded bg-violet-100 hover:bg-violet-200 text-violet-800 px-2 py-1 font-bold">
+                                            Choisir
+                                        </button>
+                                    </template>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+                </template>
             </div>
 
             <label class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
                 <input type="checkbox" name="efface_routeur" value="1" class="rounded border-slate-300 text-violet-600 focus:ring-violet-500">
-                <span>Désactiver le routeur (passer en mode réseau local autonome sans Wi-Fi).</span>
+                <span>Désactiver le routeur (mode autonome pour postes clients sans Wi-Fi).</span>
             </label>
 
             {{-- Champs de formulaire --}}
@@ -52,15 +71,15 @@
                     <label for="mt-host" class="{{ $label }}">Adresse IP du boîtier MikroTik</label>
                     <input id="mt-host" type="text" name="mikrotik_host"
                            value="{{ old('mikrotik_host', $routeurConfig['host']) }}"
-                           placeholder="Ex : 192.168.88.1" inputmode="decimal" autocomplete="off" class="{{ $champ }} font-mono">
-                    <p class="mt-1 text-[11px] text-slate-500">Détecté automatiquement via le bouton ci-dessus ou votre passerelle réseau.</p>
+                           placeholder="Ex : 192.168.88.1 ou 128.0.1.1" inputmode="decimal" autocomplete="off" class="{{ $champ }} font-mono">
+                    <p class="mt-1 text-[11px] text-slate-500">Renseignez l'IP de votre boîtier ou cliquez sur « Détecter mon routeur ».</p>
                 </div>
                 <div>
                     <label for="mt-port" class="{{ $label }}">Port API RouterOS</label>
                     <input id="mt-port" type="number" name="mikrotik_port"
                            value="{{ old('mikrotik_port', $routeurConfig['port'] ?: 8728) }}"
                            min="1" max="65535" class="{{ $champ }} font-mono">
-                    <p class="mt-1 text-[11px] text-slate-500">Standard d'usine : 8728</p>
+                    <p class="mt-1 text-[11px] text-slate-500">Port par défaut : 8728</p>
                 </div>
             </div>
 
@@ -82,7 +101,7 @@
         </div>
     </x-portail.carte>
 
-    {{-- CARTE 2 : NOM D'ACCÈS DU CYBER (PERSONNEL & CLIENTS) --}}
+    {{-- CARTE 2 : NOM D'ACCÈS DU CYBER --}}
     <x-portail.carte titre="Nom d'accès local du Cybercafé" aide="Nom mémorisable sans chiffre utilisé par le personnel pour ouvrir l'interface et par les téléphones pour le Wi-Fi." icone="globe">
         <div class="space-y-4">
             <div>

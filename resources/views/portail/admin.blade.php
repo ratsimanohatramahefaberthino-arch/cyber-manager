@@ -24,15 +24,16 @@
     $form['portail_domaine'] = old('portail_domaine', $domaine);
 
     $payload = [
-        'tab'     => $onglet,
-        'form'    => $form,
-        'logoUrl' => $logoUrl,
-        'tarif'   => $tarifTexte,
-        'port'    => $port,
+        'tab'        => $onglet,
+        'form'       => $form,
+        'logoUrl'    => $logoUrl,
+        'tarif'      => $tarifTexte,
+        'port'       => $port,
+        'interfaces' => $interfaces ?? [],
     ];
 
-    $champ = 'w-full rounded-lg border-slate-300 bg-white text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-violet-500 focus:ring-violet-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white';
-    $label = 'mb-1.5 block text-[13px] font-medium text-slate-700 dark:text-slate-300';
+    $champ   = 'w-full rounded-lg border-slate-300 bg-white text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-violet-500 focus:ring-violet-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white';
+    $label   = 'mb-1.5 block text-[13px] font-medium text-slate-700 dark:text-slate-300';
     $bouton2 = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200';
 @endphp
 
@@ -52,6 +53,7 @@ document.addEventListener('alpine:init', () => {
         supprimerLogo: false,
         tarif: init.tarif,
         port: init.port,
+        interfaces: init.interfaces || [],
         echelle: 1,
         detectionEnCours: false,
         detectionMessage: '',
@@ -65,7 +67,7 @@ document.addEventListener('alpine:init', () => {
             return r <= 8 ? 'carre' : (r >= 40 ? 'pilule' : 'doux');
         },
         get urlAffichee() {
-            return 'http://' + (this.form.portail_domaine || 'portail') + (this.port !== 80 ? ':' + this.port : '') + '/portail';
+            return 'http://' + (this.form.portail_domaine || 'cyber.lan') + (this.port !== 80 ? ':' + this.port : '') + '/portail';
         },
         get fondEcran() {
             const f = this.form;
@@ -102,12 +104,16 @@ document.addEventListener('alpine:init', () => {
 
         async scannerRouteur() {
             this.detectionEnCours = true;
-            this.detectionMessage = 'Recherche automatique du routeur sur le réseau local...';
+            this.detectionMessage = 'Scan des cartes réseau en cours...';
             this.detectionStatut = 'info';
 
             try {
                 const res = await window.cmFetch("{{ route('portail.admin.detecter') }}");
                 const data = await res.json();
+
+                if (data.interfaces && data.interfaces.length > 0) {
+                    this.interfaces = data.interfaces;
+                }
 
                 if (data.succes && data.passerelle) {
                     const hostInput = document.getElementById('mt-host');
@@ -121,14 +127,21 @@ document.addEventListener('alpine:init', () => {
                     this.detectionStatut = data.port_api_ouvert ? 'succes' : 'avertissement';
                     this.detectionMessage = data.message;
                 } else {
-                    this.detectionStatut = 'erreur';
-                    this.detectionMessage = data.message || 'Impossible de trouver le routeur.';
+                    this.detectionStatut = 'avertissement';
+                    this.detectionMessage = data.message || 'Aucun routeur détecté automatiquement. Choisissez votre passerelle ci-dessous.';
                 }
             } catch (e) {
                 this.detectionStatut = 'erreur';
                 this.detectionMessage = 'Erreur lors du scan réseau.';
             } finally {
                 this.detectionEnCours = false;
+            }
+        },
+
+        appliquerPasserelle(ipPasserelle) {
+            const hostInput = document.getElementById('mt-host');
+            if (hostInput && ipPasserelle) {
+                hostInput.value = ipPasserelle;
             }
         },
 
@@ -176,7 +189,6 @@ document.addEventListener('alpine:init', () => {
     <input type="hidden" name="supprimer_logo" :value="supprimerLogo ? '1' : '0'">
     <input type="hidden" name="annonce_active" :value="form.annonce_active ? '1' : '0'">
 
-    {{-- En-tête principal : Titre + Statut (scroll naturel avec la page) --}}
     @include('portail.admin._entete')
 
     <x-flash />
@@ -195,15 +207,13 @@ document.addEventListener('alpine:init', () => {
     @if ($sync['ip_changee'])
         <div class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
             <strong class="font-semibold">L'adresse IP de ce PC a changé :</strong>
-            cliquez sur <strong>« Diffuser au routeur »</strong> pour que vos clients continuent d'être redirigés.
+            cliquez sur <strong>« Diffuser au routeur »</strong> pour mettre à jour la redirection.
         </div>
     @endif
 
-    {{-- BARRE COMPACTE UNIQUE (STICKY) : Vrais onglets soulignés à gauche + Boutons d'action à droite --}}
+    {{-- BARRE COMPACTE UNIQUE --}}
     <div class="sticky top-0 z-30 -mx-4 bg-slate-50/95 px-4 py-1.5 backdrop-blur-md border-b border-slate-200 sm:-mx-6 sm:px-6 dark:bg-slate-950/95 dark:border-slate-800">
         <div class="flex flex-wrap items-center justify-between gap-2">
-
-            {{-- VRAIS ONGLETS WEB : discrets, élégants, soulignés d'un trait violet --}}
             <nav class="flex items-center space-x-2 sm:space-x-5" aria-label="Sous-onglets">
                 @foreach ([['general', 'Général & Textes', 'pencil'], ['design', 'Design & Couleurs', 'palette'], ['reseau', 'Réseau & Routeur', 'wifi']] as [$id, $labelTexte, $ic])
                     <button type="button" role="tab" @click="tab = '{{ $id }}'"
@@ -217,17 +227,16 @@ document.addEventListener('alpine:init', () => {
                 @endforeach
             </nav>
 
-            {{-- BOUTONS D'ACTION COMPACTS : 1 seule ligne, claire et aérée --}}
             <div class="flex items-center gap-2">
                 <button type="submit" :disabled="envoi" class="{{ $bouton2 }}"
-                        title="Enregistre dans Cyber Manager. Visible tout de suite sur la page d'accueil sans toucher au routeur.">
+                        title="Enregistre dans Cyber Manager sans impacter le routeur.">
                     <x-icone nom="check" class="h-3.5 w-3.5 text-emerald-600" />
                     <span>Enregistrer</span>
                 </button>
 
                 <button type="submit" name="diffuser" value="1" :disabled="envoi"
                         class="inline-flex items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-violet-700 focus:outline-none disabled:opacity-60"
-                        title="Enregistre ET met à jour la redirection sur votre boîtier MikroTik.">
+                        title="Enregistre et applique directement la redirection sur le MikroTik.">
                     <x-icone nom="upload-cloud" class="h-3.5 w-3.5" />
                     <span x-text="envoi ? 'Envoi...' : 'Diffuser au routeur'">Diffuser au routeur</span>
                 </button>
@@ -248,7 +257,6 @@ document.addEventListener('alpine:init', () => {
         </div>
     </div>
 
-    {{-- Bouton aperçu mobile --}}
     <button type="button" @click="$refs.apercu.scrollIntoView({ behavior: 'smooth', block: 'start' })"
             class="fixed bottom-4 right-4 z-40 inline-flex items-center gap-1.5 rounded-full bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg 2xl:hidden">
         <x-icone nom="eye" class="h-4 w-4" /> Aperçu

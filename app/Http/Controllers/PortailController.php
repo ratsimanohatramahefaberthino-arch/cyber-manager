@@ -5,11 +5,9 @@ namespace App\Http\Controllers;
 use App\Models\CyberSetting;
 use App\Models\PortailParametre;
 use App\Models\Session;
-use App\Services\CarnetServeur;
 use App\Services\MikroTikService;
 use App\Services\MikroTikStatusService;
 use App\Services\PortailConfig;
-use App\Services\PortailSynchroniseur;
 use App\Services\ReseauService;
 use App\Services\TarifService;
 use Carbon\Carbon;
@@ -19,7 +17,6 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
-use RuntimeException;
 
 class PortailController extends Controller
 {
@@ -34,7 +31,7 @@ class PortailController extends Controller
         'image'           => 'Le logo doit être une image.',
         'mimes'           => 'Le logo doit être un fichier PNG, JPG ou WebP.',
         'uploaded'        => 'Le logo n\'a pas pu être envoyé.',
-        'ipv4'            => '« :attribute » doit ressembler à 192.168.1.10.',
+        'ipv4'            => '« :attribute » doit être une adresse IPv4 valide (ex : 192.168.1.10).',
     ];
 
     private const ATTRIBUTS = [
@@ -78,63 +75,74 @@ class PortailController extends Controller
     }
 
     /**
-     * Détecte dynamiquement l'adresse IP du MikroTik en sondant TOUTES les cartes réseau connectées.
+     * Détecte dynamiquement l'adresse IP du MikroTik et renvoie toutes les cartes réseau physiques.
+     * Règle 1, 2 & 3 : Zéro blocage, scan rapide de toutes les cartes physiques.
      */
     public function detecterRouteur(): JsonResponse
     {
-        $portApi   = (int) (CyberSetting::reseau('mikrotik_port') ?: 8728);
-        $candidats = ReseauService::candidatsPasserelles();
+        $portApi    = (int) (CyberSetting::reseau('mikrotik_port') ?: 8728);
+        $interfaces = ReseauService::interfaces();
+        $candidats  = ReseauService::candidatsPasserelles();
 
-        $trouve = null;
+        $trouve        = null;
+        $ipServeurFace = null;
+
+        // Test rapide (0.4 s max par candidat)
         foreach ($candidats as $ipCandidat) {
-            if (ReseauService::testerPort($ipCandidat, $portApi, 1.2)) {
+            if (ReseauService::testerPort($ipCandidat, $portApi, 0.4)) {
                 $trouve = $ipCandidat;
+                $ipServeurFace = ReseauService::ipFaisantFaceA($trouve, $portApi, 0.5);
                 break;
             }
         }
 
-        $ipServeurFace = $trouve ? ReseauService::ipFaisantFaceA($trouve, $portApi, 1.5) : ReseauService::ipPrincipale();
+        if (!$ipServeurFace) {
+            $ipServeurFace = ReseauService::ipPrincipale();
+        }
 
         return response()->json([
             'succes'          => (bool) $trouve,
             'passerelle'      => $trouve,
             'ip_serveur'      => $ipServeurFace,
             'port_api_ouvert' => (bool) $trouve,
+            'interfaces'      => $interfaces,
             'message'         => $trouve
-                ? "Routeur MikroTik détecté à l'adresse {$trouve} (Port API {$portApi} accessible)."
-                : "Aucun routeur MikroTik avec API active n'a été détecté sur vos cartes réseau.",
+                ? "Routeur MikroTik détecté à l'adresse {$trouve} (Port API {$portApi} ouvert)."
+                : "Aucun routeur MikroTik trouvé avec le port {$portApi} ouvert sur vos cartes réseau actives.",
         ]);
     }
 
     public function adminIndex(Request $request)
     {
-        $config  = PortailConfig::charger();
-        $port    = CarnetServeur::portHttp((int) $request->getPort());
-        $mt      = new MikroTikService();
-        $ip      = $this->ipServeur($mt);
-        $domaine = CyberSetting::reseau('portail_domaine', PortailConfig::DOMAINE_DEFAUT);
-        $tarif   = $this->tarifService->tarifWifi();
-        $suffixe = ($port !== 80 ? ':' . $port : '') . '/portail';
+        $config     = PortailConfig::charger();
+        $port       = (int) ($request->getPort() ?: 80);
+        $mt         = new MikroTikService();
+        $ip         = $this->ipServeur($mt);
+        $domaine    = CyberSetting::reseau('portail_domaine', PortailConfig::DOMAINE_DEFAUT);
+        $tarif      = $this->tarifService->tarifWifi();
+        $suffixe    = ($port !== 80 ? ':' . $port : '') . '/portail';
+        $interfaces = ReseauService::interfaces();
 
         return view('portail.admin', [
-            'config'      => $config,
-            'polices'     => PortailConfig::POLICES,
-            'logoUrl'     => $config['logo'] ? Storage::url($config['logo']) : '',
-            'port'        => $port,
-            'domaine'     => $domaine,
-            'ipServeur'   => $ip,
-            'ipManuelle'  => CyberSetting::reseau('portail_ip_serveur'),
-            'urlIp'       => $ip ? 'http://' . $ip . $suffixe : null,
-            'urlNom'      => $domaine ? 'http://' . $domaine . $suffixe : null,
-            'tarifTexte'  => $tarif ? "{$tarif->montant_par_minute} Ar/min · minimum {$tarif->montant_minimum} Ar" : null,
-            'routeur'     => $this->statutRouteur->obtenir(),
+            'config'        => $config,
+            'polices'       => PortailConfig::POLICES,
+            'logoUrl'       => $config['logo'] ? Storage::url($config['logo']) : '',
+            'port'          => $port,
+            'domaine'       => $domaine,
+            'ipServeur'     => $ip,
+            'ipManuelle'    => CyberSetting::reseau('portail_ip_serveur'),
+            'interfaces'    => $interfaces,
+            'urlIp'         => $ip ? 'http://' . $ip . $suffixe : null,
+            'urlNom'        => $domaine ? 'http://' . $domaine . $suffixe : null,
+            'tarifTexte'    => $tarif ? "{$tarif->montant_par_minute} Ar/min · minimum {$tarif->montant_minimum} Ar" : null,
+            'routeur'       => $this->statutRouteur->obtenir(),
             'routeurConfig' => [
-                'host' => CyberSetting::reseau('mikrotik_host'),
-                'port' => CyberSetting::reseau('mikrotik_port'),
-                'user' => CyberSetting::reseau('mikrotik_user'),
+                'host'                => CyberSetting::reseau('mikrotik_host'),
+                'port'                => CyberSetting::reseau('mikrotik_port'),
+                'user'                => CyberSetting::reseau('mikrotik_user'),
                 'mot_de_passe_defini' => filled(CyberSetting::reseau('mikrotik_password')),
             ],
-            'sync'        => $this->etatSynchro($ip),
+            'sync'          => $this->etatSynchro($ip),
         ]);
     }
 
@@ -215,13 +223,62 @@ class PortailController extends Controller
             return $retour->with('success', 'Réglages enregistrés avec succès.');
         }
 
-        // Règle 2 : Appel direct du moteur universel PortailSynchroniseur (DNS, Walled Garden et Vouchers)
-        $synchroniseur = new PortailSynchroniseur();
-        $r = $synchroniseur->reconcilier(force: true);
+        // Règle 4 : Synchronisation MikroTik directe, propre et robuste
+        $portServeur = (int) ($request->getPort() ?: 80);
+        $ipServeur   = $this->ipServeur(new MikroTikService());
+        $domaine     = CyberSetting::reseau('portail_domaine') ?: 'cyber.lan';
 
-        return $r['ok']
-            ? $retour->with('success', 'Réglages enregistrés. ' . $r['message'])
-            : $retour->with('error', $r['message']);
+        $resSync = $this->synchroniserRouteurComplet($ipServeur, $portServeur, $domaine);
+
+        return $resSync['ok']
+            ? $retour->with('success', 'Réglages enregistrés et appliqués au routeur avec succès.')
+            : $retour->with('error', $resSync['message']);
+    }
+
+    /**
+     * Synchronisation native et complète avec le routeur MikroTik (Règles 1, 3 et 4).
+     */
+    private function synchroniserRouteurComplet(?string $ipServeur, int $port, string $domaine): array
+    {
+        $mt = new MikroTikService();
+        if (!$mt->estConfigure()) {
+            return ['ok' => true, 'message' => 'Mode sans routeur : aucun équipement à synchroniser.'];
+        }
+
+        try {
+            $mt->testConnection();
+
+            if ($ipServeur && ReseauService::valide($ipServeur)) {
+                // 1. Autorisation de passage (Walled Garden) pour le serveur web
+                $mt->configurerWalledGarden($ipServeur, (string) $port);
+
+                // 2. DNS local statique
+                if ($domaine !== '') {
+                    $mt->configurerDnsLocal($domaine, $ipServeur);
+                    $mt->viderCacheDns();
+                }
+
+                // 3. Redirection automatique de la page de login HotSpot
+                $suffixe = ($port !== 80 ? ':' . $port : '') . '/portail';
+                $urlPortail = "http://{$ipServeur}{$suffixe}";
+                $mt->installerRedirectionHotspot($urlPortail);
+            }
+
+            CyberSetting::setReseau('portail_sync_ok', '1');
+            CyberSetting::setReseau('portail_sync_at', now()->toIso8601String());
+            CyberSetting::setReseau('portail_sync_message', 'Synchronisation réussie.');
+            CyberSetting::setReseau('portail_ip_synchronisee', $ipServeur);
+
+            return ['ok' => true, 'message' => 'Routeur synchronisé avec succès.'];
+        } catch (\Throwable $e) {
+            Log::error('PortailController::synchroniserRouteurComplet — ' . $e->getMessage());
+
+            CyberSetting::setReseau('portail_sync_ok', '0');
+            CyberSetting::setReseau('portail_sync_at', now()->toIso8601String());
+            CyberSetting::setReseau('portail_sync_message', $e->getMessage());
+
+            return ['ok' => false, 'message' => 'Échec de liaison avec le routeur : ' . $e->getMessage()];
+        }
     }
 
     private function regles(): array
@@ -268,8 +325,7 @@ class PortailController extends Controller
         try {
             $at   = CyberSetting::reseau('portail_sync_at');
             $date = $at ? Carbon::parse($at) : null;
-        } catch (\Throwable) {
-        }
+        } catch (\Throwable) {}
 
         $ipSync = CyberSetting::reseau('portail_ip_synchronisee');
 
@@ -279,7 +335,7 @@ class PortailController extends Controller
             'il_y_a'          => $date?->locale('fr')->diffForHumans(),
             'message'         => CyberSetting::reseau('portail_sync_message'),
             'ip_synchronisee' => $ipSync,
-            'ip_changee'      => false,
+            'ip_changee'      => ($ipSync && $ipActuelle && $ipSync !== $ipActuelle),
         ];
     }
 
@@ -295,8 +351,7 @@ class PortailController extends Controller
             if ($ip && ReseauService::valide($ip)) {
                 return $ip;
             }
-        } catch (\Throwable) {
-        }
+        } catch (\Throwable) {}
 
         return ReseauService::ipPrincipale();
     }
@@ -397,8 +452,8 @@ class PortailController extends Controller
             ->orderByDesc('id')
             ->first();
 
-        $tarif = $session?->tarif ?: $this->tarifService->tarifWifi();
-        $parMin = max(1, (int) ($tarif->montant_par_minute ?? 20));
+        $tarif   = $session?->tarif ?: $this->tarifService->tarifWifi();
+        $parMin  = max(1, (int) ($tarif->montant_par_minute ?? 20));
         $minimum = (int) ($tarif->montant_minimum ?? 300);
 
         if (!$session) {
@@ -412,8 +467,8 @@ class PortailController extends Controller
                     return response()->json(['connected' => false, 'terminee' => false])->header('Cache-Control', 'no-store');
                 }
 
-                $sec = $this->parseUptime($active['uptime'] ?? '0s');
-                $min = intdiv($sec, 60);
+                $sec     = $this->parseUptime($active['uptime'] ?? '0s');
+                $min     = intdiv($sec, 60);
                 $montant = $tarif ? $this->tarifService->montantPourMinutes($min, $tarif) : max($min * $parMin, $minimum);
 
                 return response()->json([
@@ -428,14 +483,14 @@ class PortailController extends Controller
                     'tarif_minute'     => $parMin,
                     'tarif_minimum'    => $minimum,
                 ])->header('Cache-Control', 'no-store');
-            } catch (\Throwable $e) {
+            } catch (\Throwable) {
                 return response()->json(['error' => 'Routeur injoignable'], 503)->header('Cache-Control', 'no-store');
             }
         }
 
         $secondes = $session->secondesConsommees();
-        $minutes = intdiv($secondes, 60);
-        $montant = $tarif ? $this->tarifService->montantPourMinutes($minutes, $tarif) : max($minutes * $parMin, $minimum);
+        $minutes  = intdiv($secondes, 60);
+        $montant  = $tarif ? $this->tarifService->montantPourMinutes($minutes, $tarif) : max($minutes * $parMin, $minimum);
 
         return response()->json([
             'connected'        => $session->estConnecte(),
