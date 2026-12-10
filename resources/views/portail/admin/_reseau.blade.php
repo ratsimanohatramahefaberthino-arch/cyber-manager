@@ -96,6 +96,83 @@
                            placeholder="{{ $routeurConfig['mot_de_passe_defini'] ? 'Mot de passe configuré (laisser vide pour conserver)' : 'Laisser vide si aucun mot de passe' }}"
                            class="{{ $champ }}">
                     <p class="mt-1 text-[11px] text-slate-500">Le mot de passe de votre routeur (neuf : vide)</p>
+                    <label class="mt-1.5 flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
+                        <input id="mt-pass-vide" type="checkbox" name="mikrotik_password_vide" value="1"
+                               class="rounded border-slate-300 text-violet-600 focus:ring-violet-500">
+                        <span>Ce routeur n'a aucun mot de passe (effacer l'ancien mot de passe)</span>
+                    </label>
+                </div>
+            </div>
+
+            {{-- VERROU D'IDENTITÉ MATÉRIEL (Règle 2 & 4) --}}
+            <div class="rounded-xl border p-4 text-xs space-y-3 transition"
+                 :class="verrou.actif
+                    ? 'border-emerald-200 bg-emerald-50/70 text-slate-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-slate-200'
+                    : 'border-amber-200 bg-amber-50/80 text-slate-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-slate-200'">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <p class="font-bold text-sm flex items-center gap-1.5">
+                            <span x-text="verrou.actif ? '🔒' : '⚠'"></span>
+                            <span x-text="verrou.actif ? 'Routeur verrouillé par empreinte matérielle' : 'Identité matérielle non encore verrouillée'"></span>
+                        </p>
+                        <p class="mt-0.5 text-[11px] opacity-85" x-show="verrou.actif">
+                            Cyber Manager refuse automatiquement toute écriture si un autre boîtier (ex. routeur voisin/production) répond à cette adresse.
+                        </p>
+                        <p class="mt-0.5 text-[11px] opacity-85" x-show="!verrou.actif">
+                            Vérifiez et verrouillez le routeur ci-dessous pour activer la synchronisation des vouchers, du Wi-Fi et du portail captif.
+                        </p>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" @click="testerEtVerrouiller(false)" :disabled="verrouEnCours"
+                                class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 font-bold text-white shadow-xs hover:bg-slate-800 disabled:opacity-50 dark:bg-violet-600 dark:hover:bg-violet-700">
+                            <span x-text="verrouEnCours ? 'Vérification…' : (verrou.actif ? 'Re-vérifier le routeur' : 'Tester et verrouiller ce routeur')"></span>
+                        </button>
+
+                        <button type="button" x-show="verrou.actif" x-cloak @click="deverrouillerRouteur()" :disabled="verrouEnCours"
+                                class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                            Changer de routeur
+                        </button>
+                    </div>
+                </div>
+
+                {{-- Détails du matériel verrouillé --}}
+                <template x-if="verrou.actif">
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-emerald-200/70 dark:border-emerald-900/40 text-[11px]">
+                        <div>
+                            <span class="block text-slate-500">Identité</span>
+                            <strong class="font-mono" x-text="verrou.identity || '—'"></strong>
+                        </div>
+                        <div>
+                            <span class="block text-slate-500">Modèle</span>
+                            <strong class="font-mono" x-text="verrou.model || '—'"></strong>
+                        </div>
+                        <div>
+                            <span class="block text-slate-500">N° Série</span>
+                            <strong class="font-mono" x-text="verrou.serial || '—'"></strong>
+                        </div>
+                        <div>
+                            <span class="block text-slate-500">Software ID</span>
+                            <strong class="font-mono" x-text="verrou.software_id || '—'"></strong>
+                        </div>
+                    </div>
+                </template>
+
+                {{-- Retour du test / conflit d'identité --}}
+                <div x-show="verrouMessage" x-cloak
+                     :class="{
+                        'border-emerald-300 bg-white text-emerald-800': verrouStatut === 'succes',
+                        'border-rose-300 bg-rose-50 text-rose-800': verrouStatut === 'erreur',
+                        'border-amber-300 bg-amber-50 text-amber-900': verrouStatut === 'conflit'
+                     }"
+                     class="rounded-lg border p-2.5 space-y-2 font-medium">
+                    <p x-text="verrouMessage"></p>
+                    <template x-if="verrouConflit">
+                        <button type="button" @click="testerEtVerrouiller(true)" :disabled="verrouEnCours"
+                                class="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700">
+                            Remplacer le verrou par ce nouveau boîtier
+                        </button>
+                    </template>
                 </div>
             </div>
         </div>

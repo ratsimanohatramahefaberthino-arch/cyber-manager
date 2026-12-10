@@ -13,47 +13,72 @@ class MikroTikStatusService
     private const CLE = 'mikrotik.statut';
     private const TTL = 8;
 
-    public function __construct(
-        private MikroTikService $mikroTik,
-    ) {
+    public static function oublierCache(): void
+    {
+        try {
+            Cache::forget(self::CLE);
+        } catch (\Throwable) {
+        }
     }
 
     /**
-     * @return array{configure:bool, connecte:bool, identity:?string, version:?string, erreur:?string, verifie_a:string}
+     * @return array{
+     *   configure:bool, connecte:bool, verrouille:bool, verrou_valide:bool,
+     *   identity:?string, version:?string, serial:?string, software_id:?string,
+     *   model:?string, erreur:?string, verifie_a:string
+     * }
      */
     public function obtenir(): array
     {
-        if (!$this->mikroTik->estConfigure()) {
+        $mt     = MikroTikService::depuisBase(['timeout' => 3.0]);
+        $verrou = MikroTikService::identiteVerrouillee();
+
+        if (!$mt->estConfigure()) {
             return [
-                'configure' => false,
-                'connecte'  => false,
-                'identity'  => null,
-                'version'   => null,
-                'erreur'    => null,
-                'verifie_a' => now()->toIso8601String(),
+                'configure'     => false,
+                'connecte'      => false,
+                'verrouille'    => false,
+                'verrou_valide' => false,
+                'identity'      => null,
+                'version'       => null,
+                'serial'        => null,
+                'software_id'   => null,
+                'model'         => null,
+                'erreur'        => null,
+                'verifie_a'     => now()->toIso8601String(),
             ];
         }
 
-        return Cache::remember(self::CLE, self::TTL, function () {
+        return Cache::remember(self::CLE, self::TTL, function () use ($mt, $verrou) {
             try {
-                $info = $this->mikroTik->testConnection();
+                $info = $mt->testConnection();
 
                 return [
-                    'configure' => true,
-                    'connecte'  => true,
-                    'identity'  => $info['identity'],
-                    'version'   => $info['version'],
-                    'erreur'    => null,
-                    'verifie_a' => now()->toIso8601String(),
+                    'configure'     => true,
+                    'connecte'      => true,
+                    'verrouille'    => $verrou['actif'],
+                    'verrou_valide' => $verrou['actif'] && MikroTikService::identiteCorrespond($verrou, $info),
+                    'identity'      => $info['identity']    ?? null,
+                    'version'       => $info['version']     ?? null,
+                    'serial'        => $info['serial']      ?? null,
+                    'software_id'   => $info['software_id'] ?? null,
+                    'model'         => $info['model']       ?? null,
+                    'erreur'        => null,
+                    'verifie_a'     => now()->toIso8601String(),
                 ];
             } catch (\Throwable $e) {
                 return [
-                    'configure' => true,
-                    'connecte'  => false,
-                    'identity'  => null,
-                    'version'   => null,
-                    'erreur'    => mb_substr($e->getMessage(), 0, 200),
-                    'verifie_a' => now()->toIso8601String(),
+                    'configure'     => true,
+                    'connecte'      => false,
+                    'verrouille'    => $verrou['actif'],
+                    'verrou_valide' => false,
+                    'identity'      => $verrou['identity'],
+                    'version'       => null,
+                    'serial'        => $verrou['serial'],
+                    'software_id'   => $verrou['software_id'],
+                    'model'         => $verrou['model'],
+                    'erreur'        => mb_substr($e->getMessage(), 0, 220),
+                    'verifie_a'     => now()->toIso8601String(),
                 ];
             }
         });

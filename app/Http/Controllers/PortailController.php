@@ -63,7 +63,11 @@ class PortailController extends Controller
         'mikrotik_password'   => 'Mot de passe du routeur',
     ];
 
-    private const CLES_CACHE_ROUTEUR = ['mikrotik.statut', 'wifi_sync_etat_routeur', 'wifi_sync_derniere_tentative'];
+    private const CLES_CACHE_ROUTEUR = [
+        'mikrotik.statut',
+        'wifi_sync_etat_routeur',
+        'wifi_sync_derniere_tentative',
+    ];
 
     public function __construct(
         private MikroTikService $mikroTik,
@@ -105,23 +109,27 @@ class PortailController extends Controller
             return $this->statutRouteur->obtenir();
         } catch (\Throwable $e) {
             return [
-                'configure' => filled($this->reglage('mikrotik_host')),
-                'connecte'  => false,
-                'identity'  => null,
-                'version'   => null,
-                'erreur'    => mb_substr($e->getMessage(), 0, 200),
-                'verifie_a' => now()->toIso8601String(),
+                'configure'     => filled($this->reglage('mikrotik_host')),
+                'connecte'      => false,
+                'verrouille'    => MikroTikService::identiteVerrouillee()['actif'],
+                'verrou_valide' => false,
+                'identity'      => null,
+                'version'       => null,
+                'serial'        => null,
+                'software_id'   => null,
+                'model'         => null,
+                'erreur'        => mb_substr($e->getMessage(), 0, 220),
+                'verifie_a'     => now()->toIso8601String(),
             ];
         }
     }
 
     // ------------------------------------------------------------------
-    // Détection
+    // Détection & Verrouillage d'identité (Règle 2)
     // ------------------------------------------------------------------
 
     /**
      * Détecte l'adresse IP du MikroTik sur toutes les cartes réseau physiques.
-     * Les candidats viennent des passerelles réelles et des sous-réseaux réels (masque réel : classe A, B ou C).
      */
     public function detecterRouteur(): JsonResponse
     {
@@ -152,9 +160,8 @@ class PortailController extends Controller
                 'port_api_ouvert' => (bool) $trouve,
                 'interfaces'      => $interfaces,
                 'message'         => $trouve
-                    ? "Routeur MikroTik détecté à l'adresse {$trouve} (port API {$portApi} ouvert). Saisissez ensuite l'utilisateur et le mot de passe."
-                    : "Aucun routeur MikroTik trouvé avec le port {$portApi} ouvert sur vos cartes réseau actives ("
-                        . count($candidats) . ' adresse(s) testée(s)).',
+                    ? "Routeur MikroTik détecté à l'adresse {$trouve} (port API {$portApi} ouvert). Renseignez les identifiants puis cliquez sur « Tester et verrouiller ce routeur »."
+                    : "Aucun routeur MikroTik trouvé avec le port {$portApi} ouvert sur vos cartes réseau actives (" . count($candidats) . ' adresse(s) testée(s)).',
             ], 200, [], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (\Throwable $e) {
             return response()->json([
@@ -166,6 +173,104 @@ class PortailController extends Controller
         }
     }
 
+    /**
+     * Teste les identifiants saisis, lit l'empreinte matérielle (S/N, Software ID, Identity),
+     * vérifie qu'il n'y a pas de conflit avec un routeur déjà verrouillé, et enregistre/verrouille.
+     */
+    public function verrouillerRouteur(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'mikrotik_host'                => ['required', 'ipv4'],
+            'mikrotik_port'                => ['nullable', 'integer', 'between:1,65535'],
+            'mikrotik_user'                => ['nullable', 'string', 'max:64'],
+            'mikrotik_password'            => ['nullable', 'string', 'max:128'],
+            'mikrotik_password_vide'       => ['nullable', 'boolean'],
+            'confirmer_changement_routeur' => ['nullable', 'boolean'],
+        ], self::MESSAGES, self::ATTRIBUTS);
+
+        $host     = trim((string) $data['mikrotik_host']);
+        $port     = (int) ($data['mikrotik_port'] ?? ($this->reglage('mikrotik_port') ?: 8728));
+        $user     = trim((string) ($data['mikrotik_user'] ?? ($this->reglage('mikrotik_user') ?: 'admin'))) ?: 'admin';
+        $viderMdp = $request->boolean('mikrotik_password_vide');
+
+        if ($viderMdp) {
+            $password = '';
+        } elseif (filled($data['mikrotik_password'] ?? null)) {
+            $password = (string) $data['mikrotik_password'];
+        } else {
+            $password = (string) ($this->reglage('mikrotik_password', '') ?? '');
+        }
+
+        try {
+            $sonde    = MikroTikService::sansVerrou([
+                'host'     => $host,
+                'port'     => $port,
+                'user'     => $user,
+                'password' => $password,
+                'timeout'  => 5.0,
+            ]);
+            $identite = $sonde->lireIdentiteMaterielle();
+        } catch (\Throwable $e) {
+            return response()->json([
+                'ok'      => false,
+                'message' => 'Connexion au routeur impossible : ' . $e->getMessage(),
+            ], 422);
+        }
+
+        $verrouActuel = MikroTikService::identiteVerrouillee();
+        if ($verrouActuel['actif']
+            && !MikroTikService::identiteCorrespond($verrouActuel, $identite)
+            && !$request->boolean('confirmer_changement_routeur')) {
+            return response()->json([
+                'ok'               => false,
+                'conflit_identite' => true,
+                'message'          => MikroTikService::messageConflitIdentite($verrouActuel, $identite, $host),
+                'detecte'          => $identite,
+                'verrouille'       => $verrouActuel,
+            ], 409);
+        }
+
+        CyberSetting::setReseau('mikrotik_host', $host);
+        CyberSetting::setReseau('mikrotik_port', (string) $port);
+        CyberSetting::setReseau('mikrotik_user', $user);
+        if ($viderMdp || filled($data['mikrotik_password'] ?? null)) {
+            CyberSetting::setReseau('mikrotik_password', $password);
+        }
+
+        MikroTikService::verrouillerIdentite($identite);
+        $this->oublierCachesRouteur();
+
+        $verrou = MikroTikService::identiteVerrouillee();
+
+        return response()->json([
+            'ok'      => true,
+            'message' => 'Routeur vérifié et verrouillé : ' . MikroTikService::formaterEmpreinte($verrou) . '.',
+            'verrou'  => $verrou,
+            'detecte' => $identite,
+        ]);
+    }
+
+    /** Déverrouille manuellement le routeur actuel pour autoriser un changement de matériel. */
+    public function deverrouillerRouteur(Request $request)
+    {
+        MikroTikService::deverrouillerIdentite();
+        $this->oublierCachesRouteur();
+
+        $msg = 'Verrou d\'identité retiré. Vous pouvez maintenant lier et verrouiller un autre routeur.';
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'ok'      => true,
+                'message' => $msg,
+                'verrou'  => MikroTikService::identiteVerrouillee(),
+            ]);
+        }
+
+        return redirect()->route('portail.admin')
+            ->with('onglet', 'reseau')
+            ->with('success', $msg);
+    }
+
     // ------------------------------------------------------------------
     // Administration
     // ------------------------------------------------------------------
@@ -174,7 +279,8 @@ class PortailController extends Controller
     {
         $config     = PortailConfig::charger();
         $port       = (int) ($request->getPort() ?: 80);
-        $ip         = $this->ipServeur(new MikroTikService());
+        $mt         = MikroTikService::depuisBase(['timeout' => 3.0]);
+        $ip         = $this->ipServeur($mt);
         $domaine    = ReseauService::domaineLocal();
         $suffixe    = ($port !== 80 ? ':' . $port : '') . '/portail';
         $interfaces = ReseauService::interfaces();
@@ -198,6 +304,7 @@ class PortailController extends Controller
             'urlNom'        => $domaine ? 'http://' . $domaine . $suffixe : null,
             'tarifTexte'    => $tarif ? "{$tarif->montant_par_minute} Ar/min · minimum {$tarif->montant_minimum} Ar" : null,
             'routeur'       => $this->statutRouteurSecurise(),
+            'verrou'        => MikroTikService::identiteVerrouillee(),
             'routeurConfig' => [
                 'host'                => $this->reglage('mikrotik_host'),
                 'port'                => $this->reglage('mikrotik_port'),
@@ -247,7 +354,6 @@ class PortailController extends Controller
             $nouveauLogo = null;
         }
         $valeurs['logo'] = $nouveauLogo;
-
         PortailConfig::enregistrer($valeurs);
 
         if ($ancienLogo && $ancienLogo !== $nouveauLogo) {
@@ -259,20 +365,106 @@ class PortailController extends Controller
             CyberSetting::setReseau('portail_domaine', $domaineSaisi);
         }
         CyberSetting::setReseau('portail_ip_serveur', filled($d['portail_ip_serveur'] ?? null) ? $d['portail_ip_serveur'] : null);
-        try { \App\Services\HostsService::assurer(ReseauService::domaineLocal()); } catch (\Throwable) {}
 
+        try {
+            \App\Services\HostsService::assurer(ReseauService::domaineLocal());
+        } catch (\Throwable) {
+        }
+
+        $retour        = redirect()->route('portail.admin')->with('onglet', $d['onglet'] ?? 'general');
+        $avertVerrou   = null;
         $routeurModifie = false;
+
         if ($request->boolean('efface_routeur')) {
             foreach (['mikrotik_host', 'mikrotik_port', 'mikrotik_user', 'mikrotik_password'] as $k) {
                 CyberSetting::setReseau($k, null);
             }
+            MikroTikService::deverrouillerIdentite();
             $routeurModifie = true;
         } else {
-            foreach (['mikrotik_host', 'mikrotik_port', 'mikrotik_user', 'mikrotik_password'] as $k) {
-                if (filled($d[$k] ?? null)) {
-                    CyberSetting::setReseau($k, (string) $d[$k]);
-                    $routeurModifie = true;
+            $hostSaisi = filled($d['mikrotik_host'] ?? null) ? trim((string) $d['mikrotik_host']) : null;
+
+            if ($hostSaisi !== null) {
+                $portSaisi = filled($d['mikrotik_port'] ?? null)
+                    ? (string) (int) $d['mikrotik_port']
+                    : ($this->reglage('mikrotik_port') ?: '8728');
+                $userSaisi = filled($d['mikrotik_user'] ?? null)
+                    ? trim((string) $d['mikrotik_user'])
+                    : ($this->reglage('mikrotik_user') ?: 'admin');
+                $viderMdp  = $request->boolean('mikrotik_password_vide');
+                $mdpSaisi  = $d['mikrotik_password'] ?? null;
+
+                if ($viderMdp) {
+                    $passwordEffectif = '';
+                    $mdpChange        = $this->reglage('mikrotik_password', '') !== '';
+                } elseif (filled($mdpSaisi)) {
+                    $passwordEffectif = (string) $mdpSaisi;
+                    $mdpChange        = true;
+                } else {
+                    $passwordEffectif = (string) ($this->reglage('mikrotik_password', '') ?? '');
+                    $mdpChange        = false;
                 }
+
+                $hostActuel = $this->reglage('mikrotik_host');
+                $portActuel = $this->reglage('mikrotik_port') ?: '8728';
+                $userActuel = $this->reglage('mikrotik_user') ?: 'admin';
+
+                $cibleModifiee = $hostSaisi !== $hostActuel
+                    || $portSaisi !== $portActuel
+                    || $userSaisi !== $userActuel
+                    || $mdpChange;
+
+                $verrouActuel = MikroTikService::identiteVerrouillee();
+
+                if ($cibleModifiee || !$verrouActuel['actif'] || $diffuser) {
+                    try {
+                        $sonde = MikroTikService::sansVerrou([
+                            'host'     => $hostSaisi,
+                            'port'     => (int) $portSaisi,
+                            'user'     => $userSaisi,
+                            'password' => $passwordEffectif,
+                            'timeout'  => 5.0,
+                        ]);
+                        $identite = $sonde->lireIdentiteMaterielle();
+
+                        if ($verrouActuel['actif']
+                            && !MikroTikService::identiteCorrespond($verrouActuel, $identite)
+                            && !$request->boolean('confirmer_changement_routeur')) {
+                            $this->oublierCachesRouteur();
+
+                            return $retour
+                                ->with('onglet', 'reseau')
+                                ->with('error', MikroTikService::messageConflitIdentite($verrouActuel, $identite, $hostSaisi)
+                                    . ' Déverrouillez le routeur actuel dans l\'onglet Réseau avant d\'en changer.');
+                        }
+
+                        MikroTikService::verrouillerIdentite($identite);
+                        $routeurModifie = true;
+                    } catch (\Throwable $e) {
+                        if ($verrouActuel['actif'] && $cibleModifiee) {
+                            return $retour
+                                ->with('onglet', 'reseau')
+                                ->with('error', "Impossible de joindre {$hostSaisi} pour vérifier le verrou d'identité ("
+                                    . $e->getMessage()
+                                    . '). Réglages du routeur conservés inchangés.');
+                        }
+
+                        if ($diffuser) {
+                            // On enregistre les identifiants saisis (si premier paramétrage), puis la diffusion remontera l'erreur exacte.
+                            $avertVerrou = 'Identité du routeur non encore verrouillée : ' . $e->getMessage();
+                        } else {
+                            $avertVerrou = 'Paramètres enregistrés, mais routeur injoignable pour le verrouillage (' . $e->getMessage() . ').';
+                        }
+                    }
+                }
+
+                CyberSetting::setReseau('mikrotik_host', $hostSaisi);
+                CyberSetting::setReseau('mikrotik_port', $portSaisi);
+                CyberSetting::setReseau('mikrotik_user', $userSaisi);
+                if ($viderMdp || filled($mdpSaisi)) {
+                    CyberSetting::setReseau('mikrotik_password', $passwordEffectif);
+                }
+                $routeurModifie = true;
             }
         }
 
@@ -280,16 +472,18 @@ class PortailController extends Controller
             $this->oublierCachesRouteur();
         }
 
-        $retour = redirect()->route('portail.admin')->with('onglet', $d['onglet'] ?? 'general');
-
         if (!$diffuser) {
-            return $retour->with('success', 'Réglages enregistrés avec succès.');
+            $msg = 'Réglages enregistrés avec succès.';
+            if ($avertVerrou !== null) {
+                return $retour->with('warning', $avertVerrou);
+            }
+
+            return $retour->with('success', $msg);
         }
 
         $portServeur = (int) ($request->getPort() ?: 80);
-        $ipServeur   = $this->ipServeur(new MikroTikService());
-
-        $res = $this->synchroniserRouteurComplet($ipServeur, $portServeur, ReseauService::domaineLocal(), $redemarrer);
+        $ipServeur   = $this->ipServeur(MikroTikService::depuisBase(['timeout' => 3.0]));
+        $res         = $this->synchroniserRouteurComplet($ipServeur, $portServeur, ReseauService::domaineLocal(), $redemarrer);
 
         if (!$res['ok']) {
             return $retour->with('error', 'Réglages enregistrés, mais PAS appliqués au routeur. ' . $res['message']);
@@ -304,15 +498,11 @@ class PortailController extends Controller
     }
 
     /**
-     * Synchronisation complète avec le routeur. Le résultat est celui des étapes RÉELLES :
-     * un seul échec critique (connexion refusée, redirection non écrite…) rend le résultat négatif.
-     *
      * @return array{ok:bool, message:string, avertissements:string[]}
      */
     private function synchroniserRouteurComplet(?string $ipServeur, int $port, string $domaine, bool $redemarrer): array
     {
-        $mt = new MikroTikService(['timeout' => 8.0]);
-
+        $mt = MikroTikService::depuisBase(['timeout' => 8.0]);
         if (!$mt->estConfigure()) {
             return ['ok' => true, 'message' => 'Aucun routeur configuré : rien à diffuser.', 'avertissements' => []];
         }
@@ -358,36 +548,37 @@ class PortailController extends Controller
         $hex = ['required', 'regex:/^#[0-9a-fA-F]{6}$/'];
 
         return [
-            'titre'               => 'required|string|max:120',
-            'titre_taille'        => 'required|integer|between:18,36',
-            'message'             => 'required|string|max:300',
-            'police'              => ['required', Rule::in(array_keys(PortailConfig::POLICES))],
-            'fond_type'           => 'required|in:gradient,solid',
-            'bouton_rayon'        => 'required|integer|between:0,99',
-            'titre_couleur'       => $hex,
-            'message_couleur'     => $hex,
-            'fond_couleur_1'      => $hex,
-            'fond_couleur_2'      => $hex,
-            'carte_couleur'       => $hex,
-            'carte_texte'         => $hex,
-            'bouton_fond'         => $hex,
-            'bouton_texte'        => $hex,
-            'accent_couleur'      => $hex,
-            'annonce_fond'        => $hex,
-            'annonce_texte_color' => $hex,
-            'annonce_active'      => 'nullable|in:0,1',
-            'annonce_texte'       => 'nullable|string|max:150',
-            'footer_texte'        => 'nullable|string|max:200',
-            'logo'                => 'nullable|image|mimes:png,jpg,jpeg,webp|max:2048',
-
-            'portail_domaine'     => ['nullable', 'string', 'max:100', 'regex:/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i'],
-            'portail_ip_serveur'  => ['nullable', 'ipv4'],
-            'mikrotik_host'       => ['nullable', 'ipv4'],
-            'mikrotik_port'       => 'nullable|integer|between:1,65535',
-            'mikrotik_user'       => 'nullable|string|max:64',
-            'mikrotik_password'   => 'nullable|string|max:128',
-            'efface_routeur'      => 'nullable|boolean',
-            'onglet'              => 'nullable|in:general,design,reseau',
+            'titre'                        => 'required|string|max:120',
+            'titre_taille'                 => 'required|integer|between:18,36',
+            'message'                      => 'required|string|max:300',
+            'police'                       => ['required', Rule::in(array_keys(PortailConfig::POLICES))],
+            'fond_type'                    => 'required|in:gradient,solid',
+            'bouton_rayon'                 => 'required|integer|between:0,99',
+            'titre_couleur'                => $hex,
+            'message_couleur'              => $hex,
+            'fond_couleur_1'               => $hex,
+            'fond_couleur_2'               => $hex,
+            'carte_couleur'                => $hex,
+            'carte_texte'                  => $hex,
+            'bouton_fond'                  => $hex,
+            'bouton_texte'                 => $hex,
+            'accent_couleur'               => $hex,
+            'annonce_fond'                 => $hex,
+            'annonce_texte_color'          => $hex,
+            'annonce_active'               => 'nullable|in:0,1',
+            'annonce_texte'                => 'nullable|string|max:150',
+            'footer_texte'                 => 'nullable|string|max:200',
+            'logo'                         => 'nullable|image|mimes:png,jpg,jpeg,webp|max:2048',
+            'portail_domaine'              => ['nullable', 'string', 'max:100', 'regex:/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i'],
+            'portail_ip_serveur'           => ['nullable', 'ipv4'],
+            'mikrotik_host'                => ['nullable', 'ipv4'],
+            'mikrotik_port'                => 'nullable|integer|between:1,65535',
+            'mikrotik_user'                => 'nullable|string|max:64',
+            'mikrotik_password'            => 'nullable|string|max:128',
+            'mikrotik_password_vide'       => 'nullable|boolean',
+            'confirmer_changement_routeur' => 'nullable|boolean',
+            'efface_routeur'               => 'nullable|boolean',
+            'onglet'                       => 'nullable|in:general,design,reseau',
         ];
     }
 
@@ -401,7 +592,6 @@ class PortailController extends Controller
         }
 
         $ipSync = $this->reglage('portail_ip_synchronisee');
-
         $etapes = [];
         $brut   = $this->reglage('portail_sync_detail');
         if ($brut) {
@@ -446,18 +636,20 @@ class PortailController extends Controller
     {
         if (!$mac) return null;
         $mac = strtoupper(str_replace('-', ':', trim($mac)));
+
         return preg_match('/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/', $mac) ? $mac : null;
     }
 
     private function traduireErreur(?string $brut): ?string
     {
         if (!$brut) return null;
+
         return match (true) {
             (bool) preg_match('/invalid (username|password)/i', $brut) => 'Identifiant ou mot de passe incorrect.',
             (bool) preg_match('/(uptime|time) limit/i', $brut)         => 'Le temps accordé à ce ticket est épuisé.',
-            (bool) preg_match('/(bytes|data|traffic) limit/i', $brut)  => 'Le quota de données de ce ticket est épuisé.',
+            (bool) preg_match('/(bytes|data|traffic) limit/i', $brut) => 'Le quota de données de ce ticket est épuisé.',
             (bool) preg_match('/already|simultaneous|active/i', $brut) => 'Ce compte est déjà utilisé sur un autre appareil.',
-            (bool) preg_match('/disabled/i', $brut)                    => 'Ce compte est désactivé. Veuillez voir la caisse.',
+            (bool) preg_match('/disabled/i', $brut)                   => 'Ce compte est désactivé. Veuillez voir la caisse.',
             default => 'Connexion refusée. Vérifiez vos identifiants.',
         };
     }
@@ -468,14 +660,11 @@ class PortailController extends Controller
         if (!$p || !in_array($p['scheme'] ?? '', ['http', 'https'], true) || empty($p['host'])) {
             return false;
         }
-
         $hote = $p['host'];
-
         if (filter_var($hote, FILTER_VALIDATE_IP)) {
             return !filter_var($hote, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
         }
 
-        // Nom local : sans point, en .local / .lan, ou le nom d'accès choisi par le gérant
         return !str_contains($hote, '.')
             || (bool) preg_match('/\.(local|lan)$/i', $hote)
             || strcasecmp($hote, ReseauService::domaineLocal()) === 0;
@@ -485,8 +674,8 @@ class PortailController extends Controller
     {
         $hote     = $this->reglage('mikrotik_host');
         $loginUrl = $hote ? "http://{$hote}/login" : url('/portail');
-        $lien     = $request->query('link-login-only');
 
+        $lien = $request->query('link-login-only');
         if (is_string($lien) && $this->lienLoginAutorise($lien)) {
             $loginUrl = $lien;
         }
@@ -499,6 +688,7 @@ class PortailController extends Controller
             $tarif = $this->tarifService->tarifWifi();
         } catch (\Throwable) {
         }
+
         $config = PortailConfig::charger();
 
         return response()->view('portail.login', [
@@ -521,6 +711,7 @@ class PortailController extends Controller
             $tarif = $this->tarifService->tarifWifi();
         } catch (\Throwable) {
         }
+
         $config = PortailConfig::charger();
 
         return response()->view('portail.dashboard', [
@@ -536,7 +727,7 @@ class PortailController extends Controller
     public function apiStats(Request $request): JsonResponse
     {
         $macNorm = $this->macValide($request->query('mac'));
-        $ip = $request->ip();
+        $ip      = $request->ip();
 
         $session = Session::query()
             ->where('type_session', 'wifi')
@@ -612,6 +803,7 @@ class PortailController extends Controller
         if (preg_match('/(\d+)h/', $uptime, $m)) $t += (int) $m[1] * 3600;
         if (preg_match('/(\d+)m(?!s)/', $uptime, $m)) $t += (int) $m[1] * 60;
         if (preg_match('/(\d+)s/', $uptime, $m)) $t += (int) $m[1];
+
         return $t;
     }
 }

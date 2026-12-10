@@ -21,6 +21,18 @@
                 </span>
             @endif
 
+            @if (!empty($verrou['actif']))
+                <span x-show="verrou.actif" class="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-800"
+                      :title="'S/N ' + (verrou.serial || '—') + ' · ID ' + (verrou.software_id || '—')">
+                    <span>🔒</span>
+                    <span x-text="'Verrouillé · ' + (verrou.identity || 'MikroTik')">Verrouillé · {{ $verrou['identity'] ?? 'MikroTik' }}</span>
+                </span>
+            @elseif (!empty($routeur['configure']))
+                <span x-show="!verrou.actif" class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                    <span>⚠</span> Non verrouillé
+                </span>
+            @endif
+
             <span x-show="dirty" x-cloak class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                 <span class="h-1.5 w-1.5 animate-ping rounded-full bg-amber-500"></span> Non enregistré
             </span>

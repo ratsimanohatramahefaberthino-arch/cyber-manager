@@ -2,8 +2,8 @@
 
 namespace App\Providers;
 
-use Illuminate\Support\ServiceProvider;
 use App\Services\MikroTikService;
+use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -12,8 +12,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        $this->app->singleton(MikroTikService::class, function () {
-            return new MikroTikService(config('mikrotik'));
+        // Fabrique dynamique liée à la BDD : jamais de singleton figé ni de config('mikrotik') vide.
+        $this->app->bind(MikroTikService::class, function () {
+            return MikroTikService::depuisBase();
         });
     }
 

@@ -12,38 +12,48 @@ class MikrotikTestCommand extends Command
                             {--active : Lister aussi les sessions HotSpot actives}
                             {--profiles : Lister aussi les profils HotSpot}';
 
-    protected $description = 'Teste la connexion à l\'API MikroTik RouterOS';
+    protected $description = 'Teste la connexion à l\'API MikroTik RouterOS (configuration BDD + verrou matériel)';
 
     public function handle(MikroTikService $service): int
     {
-        $config = config('mikrotik');
+        $cible  = $service->resumeCible();
+        $verrou = MikroTikService::identiteVerrouillee();
+
+        if (!$cible['configure']) {
+            $this->warn('Aucun routeur configuré en base de données (Paramètres > Portail Captif > Réseau).');
+
+            return self::FAILURE;
+        }
 
         $this->info(sprintf(
-            'Cible : %s:%d (env: %s, user: %s, ssl: %s)',
-            $config['host'],
-            $config['port'],
-            $config['environment'],
-            $config['user'],
-            $config['ssl'] ? 'oui' : 'non'
+            'Cible BDD : %s:%d (user: %s, ssl: %s, verrou: %s)',
+            $cible['host'],
+            $cible['port'],
+            $cible['user'],
+            $cible['ssl'] ? 'oui' : 'non',
+            $verrou['actif'] ? MikroTikService::formaterEmpreinte($verrou) : 'NON VERROUILLÉ'
         ));
 
         try {
             $info = $service->testConnection();
         } catch (\Throwable $e) {
             $this->error('Échec : ' . $e->getMessage());
+
             return self::FAILURE;
         }
 
-        $this->info('✓ Connexion et login OK');
+        $this->info('✓ Connexion, login et vérification d\'identité OK');
         $this->newLine();
 
         $this->table(
             ['Champ', 'Valeur'],
             [
-                ['Identity',     $info['identity']   ?? '-'],
-                ['Version',      $info['version']    ?? '-'],
-                ['Board',        $info['board_name'] ?? '-'],
-                ['Uptime',       $info['uptime']     ?? '-'],
+                ['Identity',    $info['identity']    ?? '-'],
+                ['Modèle',      $info['model']       ?? '-'],
+                ['N° Série',    $info['serial']      ?? '-'],
+                ['Software ID', $info['software_id'] ?? '-'],
+                ['Version',     $info['version']     ?? '-'],
+                ['Uptime',      $info['uptime']      ?? '-'],
             ]
         );
 

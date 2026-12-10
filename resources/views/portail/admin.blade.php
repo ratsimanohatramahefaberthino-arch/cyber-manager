@@ -30,6 +30,7 @@
         'tarif'      => $tarifTexte,
         'port'       => $port,
         'interfaces' => $interfaces ?? [],
+        'verrou'     => $verrou ?? ['actif' => false],
     ];
 
     $champ   = 'w-full rounded-lg border-slate-300 bg-white text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-violet-500 focus:ring-violet-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white';
@@ -54,6 +55,11 @@ document.addEventListener('alpine:init', () => {
         tarif: init.tarif,
         port: init.port,
         interfaces: init.interfaces || [],
+        verrou: init.verrou || { actif: false },
+        verrouEnCours: false,
+        verrouMessage: '',
+        verrouStatut: null,
+        verrouConflit: false,
         echelle: 1,
         detectionEnCours: false,
         detectionMessage: '',
@@ -142,6 +148,90 @@ document.addEventListener('alpine:init', () => {
             const hostInput = document.getElementById('mt-host');
             if (hostInput && ipPasserelle) {
                 hostInput.value = ipPasserelle;
+            }
+        },
+
+        async testerEtVerrouiller(confirmerRemplacement = false) {
+            const host = (document.getElementById('mt-host')?.value || '').trim();
+            const port = (document.getElementById('mt-port')?.value || '8728').trim();
+            const user = (document.getElementById('mt-user')?.value || 'admin').trim();
+            const password = document.getElementById('mt-pass')?.value || '';
+            const passwordVide = Boolean(document.getElementById('mt-pass-vide')?.checked);
+
+            if (!host) {
+                this.verrouStatut = 'erreur';
+                this.verrouConflit = false;
+                this.verrouMessage = "Renseignez d'abord l'adresse IP du boîtier MikroTik.";
+                return;
+            }
+
+            this.verrouEnCours = true;
+            this.verrouConflit = false;
+            this.verrouMessage = '';
+
+            try {
+                const res = await window.cmFetch("{{ route('portail.admin.verrouiller') }}", {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        mikrotik_host: host,
+                        mikrotik_port: Number(port) || 8728,
+                        mikrotik_user: user || 'admin',
+                        mikrotik_password: password,
+                        mikrotik_password_vide: passwordVide,
+                        confirmer_changement_routeur: Boolean(confirmerRemplacement),
+                    }),
+                });
+                const data = await res.json();
+
+                if (res.ok && data.ok) {
+                    this.verrou = data.verrou || { actif: true };
+                    this.verrouStatut = 'succes';
+                    this.verrouConflit = false;
+                    this.verrouMessage = data.message;
+                    if (document.getElementById('mt-pass')) document.getElementById('mt-pass').value = '';
+                    window.dispatchEvent(new CustomEvent('cm-toast', { detail: { ok: true, message: data.message } }));
+                } else if (res.status === 409 && data.conflit_identite) {
+                    this.verrouStatut = 'conflit';
+                    this.verrouConflit = true;
+                    this.verrouMessage = data.message;
+                } else {
+                    this.verrouStatut = 'erreur';
+                    this.verrouConflit = false;
+                    this.verrouMessage = data.message || 'Échec de vérification du routeur.';
+                }
+            } catch (e) {
+                this.verrouStatut = 'erreur';
+                this.verrouConflit = false;
+                this.verrouMessage = 'Erreur réseau lors de la vérification du routeur.';
+            } finally {
+                this.verrouEnCours = false;
+            }
+        },
+
+        async deverrouillerRouteur() {
+            if (!confirm("Retirer le verrou matériel actuel ? Aucune synchronisation ne s'exécutera tant qu'un nouveau routeur n'aura pas été verrouillé.")) {
+                return;
+            }
+
+            this.verrouEnCours = true;
+            this.verrouConflit = false;
+            try {
+                const res = await window.cmFetch("{{ route('portail.admin.deverrouiller') }}", { method: 'POST' });
+                const data = await res.json();
+                if (res.ok && data.ok) {
+                    this.verrou = data.verrou || { actif: false };
+                    this.verrouStatut = 'succes';
+                    this.verrouMessage = data.message;
+                } else {
+                    this.verrouStatut = 'erreur';
+                    this.verrouMessage = data.message || 'Impossible de déverrouiller.';
+                }
+            } catch (e) {
+                this.verrouStatut = 'erreur';
+                this.verrouMessage = 'Erreur réseau lors du déverrouillage.';
+            } finally {
+                this.verrouEnCours = false;
             }
         },
 
