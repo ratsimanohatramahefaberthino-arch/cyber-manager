@@ -1,6 +1,11 @@
 @extends('layouts.cyber-manager', ['title' => 'Postes — Cyber Manager'])
 
 @section('content')
+
+@php
+    $tarifArrondi = $tarif_arrondi ?? ['actif' => false, 'unite' => 0, 'seuil' => 0];
+@endphp
+
 <style>
     /* Modales & Overlays */
     .cm-overlay { position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -99,7 +104,7 @@ const POSTES_URL = @json(url('/postes'));
 const TARIFS_RACCOURCIS = @json($tarifs);
 const TARIF_MINUTE = {{ $tarif_minute ?? 20 }};
 const TARIF_MIN = {{ $tarif_min ?? 300 }};
-const TARIF_ARRONDI = @json($tarif_arrondi ?? ['actif' => false, 'unite' => 0, 'seuil' => 0]);
+const TARIF_ARRONDI = @json($tarifArrondi);
 
 const COULEURS = { disponible: '#22c55e', occupe: '#f59e0b', suspendu: '#8b5cf6', verrouille: '#ef4444', desactive: '#94a3b8', hors_ligne: '#94a3b8' };
 const LIBELLES = { disponible: 'Disponible', occupe: 'Utilisé', suspendu: 'En pause', verrouille: 'Verrouillé', desactive: 'Désactivé', hors_ligne: 'Non présent' };

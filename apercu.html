@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cyber Manager</title>
+<style>
+:root {
+    --bg: #09090b;
+    --card-bg: rgba(18, 18, 24, 0.75);
+    --border: rgba(255, 255, 255, 0.08);
+    --txt: #f4f4f5;
+    --txt-muted: #71717a;
+    --accent: #8b5cf6;
+    --accent-glow: rgba(139, 92, 246, 0.28);
+    --ok: #10b981;
+    --ok-glow: rgba(16, 185, 129, 0.35);
+    --danger: #ef4444;
+    --danger-glow: rgba(239, 68, 68, 0.35);
+    --warn: #f59e0b;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+html, body { height: 100%; width: 100%; overflow: hidden; background-color: var(--bg); font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif; color: var(--txt); }
+
+body {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
+    padding: 36px 48px;
+    background:
+        radial-gradient(circle at 50% 40%, var(--accent-glow) 0%, transparent 65%),
+        radial-gradient(circle at 10% 10%, rgba(255,255,255,0.03) 0%, transparent 40%),
+        var(--bg);
+    position: relative;
+}
+
+body::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: 
+        linear-gradient(to right, rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+    background-size: 50px 50px;
+    pointer-events: none;
+    z-index: 0;
+}
+
+/* ══════════ EN-TÊTE SUPÉRIEUR ══════════ */
+.header {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    z-index: 2;
+}
+
+.brand-block {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+
+.logo-wrapper {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, rgba(255,255,255,0.1), rgba(255,255,255,0.02));
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    overflow: hidden;
+}
+
+.logo-wrapper svg { width: 26px; height: 26px; stroke: var(--accent); }
+.logo-wrapper.has-img { background: transparent; border: none; box-shadow: none; width: auto; height: auto; }
+.logo-wrapper.has-img img { max-width: 160px; max-height: 52px; object-fit: contain; filter: drop-shadow(0 4px 12px rgba(0,0,0,0.5)); }
+
+.brand-text { display: flex; flex-direction: column; }
+.brand-nom {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    background: linear-gradient(180deg, #ffffff 40%, rgba(255,255,255,0.7));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+.brand-slogan {
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: var(--txt-muted);
+    text-transform: uppercase;
+    margin-top: 1px;
+}
+
+.net-badge {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+    border-radius: 100px;
+    padding: 7px 16px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #d4d4d8;
+    backdrop-filter: blur(12px);
+}
+.net-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: var(--ok);
+    box-shadow: 0 0 10px var(--ok);
+    animation: pulse 2.2s infinite;
+}
+@keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.9); } }
+
+/* ══════════ CŒUR CENTRAL ══════════ */
+.main-card {
+    position: relative;
+    z-index: 2;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 28px;
+    padding: 44px 56px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    backdrop-filter: blur(28px);
+    box-shadow: 
+        0 30px 80px rgba(0, 0, 0, 0.6),
+        inset 0 1px 1px rgba(255, 255, 255, 0.12);
+    max-width: 620px;
+    width: 90%;
+}
+
+.poste-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 24px;
+    border-radius: 100px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 3px;
+    color: #ffffff;
+    text-transform: uppercase;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+    margin-bottom: 22px;
+}
+.poste-pill::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+}
+
+.main-titre {
+    font-size: 32px;
+    font-weight: 800;
+    letter-spacing: -0.5px;
+    color: #ffffff;
+    margin-bottom: 8px;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.5);
+}
+.main-sous-titre {
+    font-size: 14px;
+    color: var(--txt-muted);
+    margin-bottom: 30px;
+    font-weight: 500;
+    letter-spacing: 0.5px;
+}
+
+/* ══════════ BOUTONS D'ACTION ══════════ */
+.actions {
+    display: flex;
+    gap: 16px;
+    width: 100%;
+    justify-content: center;
+}
+
+.btn-primary {
+    position: relative;
+    border: none;
+    outline: none;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: #ffffff;
+    padding: 18px 44px;
+    border-radius: 16px;
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 70%, #000));
+    box-shadow: 0 10px 32px var(--accent-glow);
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-width: 250px;
+}
+.btn-primary:hover:not(:disabled) {
+    transform: translateY(-2px);
+    box-shadow: 0 16px 40px color-mix(in srgb, var(--accent-glow) 150%, transparent);
+    filter: brightness(1.1);
+}
+.btn-primary:active:not(:disabled) {
+    transform: translateY(0);
+}
+.btn-primary:disabled {
+    cursor: not-allowed;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--txt-muted);
+    box-shadow: none;
+    border: 1px solid var(--border);
+}
+
+.btn-reprendre {
+    background: linear-gradient(135deg, #10b981, #059669);
+    box-shadow: 0 10px 30px var(--ok-glow);
+}
+.btn-quitter {
+    background: linear-gradient(135deg, #ef4444, #b91c1c);
+    box-shadow: 0 10px 30px var(--danger-glow);
+}
+
+.msg {
+    min-height: 24px;
+    margin-top: 18px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--txt-muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+.msg.err { color: #f87171; }
+.msg.ok  { color: #4ade80; }
+
+.spinner {
+    width: 16px;
+    height: 16px;
+    border: 2px solid rgba(255,255,255,0.2);
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ══════════ PIED D'ÉCRAN ══════════ */
+.footer {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    z-index: 2;
+    padding-top: 10px;
+}
+
+.consigne {
+    font-size: 12px;
+    color: var(--txt-muted);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.clock-block {
+    text-align: right;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+}
+.clock-time {
+    font-size: 42px;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: -1px;
+    color: #ffffff;
+    font-feature-settings: "tnum";
+    font-variant-numeric: tabular-nums;
+}
+.clock-date {
+    font-size: 13px;
+    color: var(--txt-muted);
+    text-transform: capitalize;
+    margin-top: 4px;
+    letter-spacing: 0.5px;
+}
+
+/* ══════════ MODALE EXTINCTION ══════════ */
+#arret {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(9, 9, 11, 0.92);
+    backdrop-filter: blur(16px);
+}
+.arret-box {
+    text-align: center;
+    padding: 44px 60px;
+    border-radius: 28px;
+    background: #18181b;
+    border: 1px solid var(--border);
+    box-shadow: 0 25px 60px rgba(0, 0, 0, 0.8);
+}
+.arret-titre { font-size: 20px; font-weight: 700; margin-bottom: 12px; color: #f4f4f5; }
+.arret-compteur { font-size: 96px; font-weight: 800; color: var(--warn); line-height: 1; margin-bottom: 24px; font-feature-settings: "tnum"; }
+.arret-btn {
+    border: none;
+    border-radius: 12px;
+    padding: 12px 28px;
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    color: #fff;
+    background: #27272a;
+    border: 1px solid rgba(255,255,255,0.1);
+    cursor: pointer;
+    transition: background 0.15s;
+}
+.arret-btn:hover { background: #3f3f46; }
+</style>
+</head>
+<body oncontextmenu="return false;">
+
+<div class="header">
+    <div class="brand-block">
+        <div class="logo-wrapper" id="logo">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                <line x1="8" y1="21" x2="16" y2="21"></line>
+                <line x1="12" y1="17" x2="12" y2="21"></line>
+            </svg>
+        </div>
+        <div class="brand-text">
+            <div class="brand-nom" id="brand-nom">CYBER MANAGER</div>
+            <div class="brand-slogan" id="brand-slogan">Espace Numérique</div>
+        </div>
+    </div>
+
+    <div class="net-badge">
+        <span class="net-dot"></span>
+        <span id="net-txt">Connecté à la caisse</span>
+    </div>
+</div>
+
+<div class="main-card">
+    <!-- Le nom du poste est injecté à 100 % dynamiquement (zéro valeur en dur) -->
+    <div class="poste-pill" id="poste" style="display:none;"></div>
+    <h1 class="main-titre" id="main-titre">Poste disponible</h1>
+    <p class="main-sous-titre" id="main-sous-titre">Cliquez pour démarrer votre session ou demandez un ticket</p>
+
+    <div class="actions" id="zone-actions"></div>
+    <div class="msg" id="msg"></div>
+</div>
+
+<div class="footer">
+    <div class="consigne">
+        Besoin d'aide ou d'impressions ? Rendez-vous au comptoir.
+    </div>
+    <div class="clock-block">
+        <div class="clock-time" id="heure">--:--</div>
+        <div class="clock-date" id="date">--</div>
+    </div>
+</div>
+
+<div id="arret">
+    <div class="arret-box">
+        <div class="arret-titre" id="arretTxt">Extinction automatique du poste dans</div>
+        <div class="arret-compteur" id="arretNum">30</div>
+        <button class="arret-btn" id="arretAnnuler">Annuler l'extinction</button>
+    </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const msg = $('msg');
+let etat = 'disponible', occupe = false;
+const LOGO_DEFAUT = $('logo').innerHTML;
+
+function appliquerBranding(d) {
+    const nom = d.nom || 'CYBER MANAGER';
+    $('brand-nom').textContent = nom.toUpperCase();
+    document.title = nom;
+
+    const slogan = d.slogan || '';
+    $('brand-slogan').textContent = slogan;
+    $('brand-slogan').style.display = slogan ? '' : 'none';
+
+    if (d.couleur && /^#[0-9a-fA-F]{6}$/.test(d.couleur)) {
+        document.documentElement.style.setProperty('--accent', d.couleur);
+    }
+
+    const logo = $('logo');
+    if (d.logo) {
+        logo.classList.add('has-img');
+        logo.innerHTML = `<img src="${d.logo}" alt="Logo">`;
+    } else {
+        logo.classList.remove('has-img');
+        logo.innerHTML = LOGO_DEFAUT;
+    }
+    afficherEtat();
+}
+
+function afficherEtat() {
+    const zone = $('zone-actions');
+    msg.className = 'msg';
+
+    if (etat === 'cable_debranche') {
+        $('main-titre').textContent = "Câble réseau débranché";
+        $('main-sous-titre').textContent = "Veuillez vérifier le branchement réseau pour débloquer ce poste";
+        zone.innerHTML = '';
+        msg.textContent = "Reconnexion automatique dès le rétablissement de la ligne.";
+        return;
+    }
+    if (etat === 'serveur_injoignable') {
+        $('main-titre').textContent = "Serveur indisponible";
+        $('main-sous-titre').textContent = "La liaison avec la caisse est momentanément suspendue";
+        zone.innerHTML = '';
+        msg.textContent = "Tentative de reconnexion en arrière-plan…";
+        return;
+    }
+    if (etat === 'enregistrement_refuse') {
+        $('main-titre').textContent = "Poste non autorisé";
+        $('main-sous-titre').textContent = "Ce poste n'est pas encore enregistré sur le serveur";
+        zone.innerHTML = '';
+        msg.className = 'msg err';
+        msg.textContent = "Code d'installation refusé par la caisse.";
+        return;
+    }
+    if (etat === 'occupe') {
+        $('main-titre').textContent = "Session en cours";
+        $('main-sous-titre').textContent = "Ce poste de travail est actuellement utilisé";
+        zone.innerHTML = '';
+        msg.textContent = "";
+        return;
+    }
+    if (etat === 'suspendu') {
+        $('main-titre').textContent = "Session en pause";
+        $('main-sous-titre').textContent = "Vous pouvez reprendre votre session ou quitter dès maintenant";
+        zone.innerHTML = `
+            <button id="btn-reprendre" class="btn-primary btn-reprendre" onclick="postAction('reprendre')">▶ REPRENDRE</button>
+            <button id="btn-quitter" class="btn-primary btn-quitter" onclick="postAction('quitter')">✕ QUITTER</button>
+        `;
+        msg.textContent = "";
+        return;
+    }
+    if (etat === 'desactive') {
+        $('main-titre').textContent = "Poste désactivé";
+        $('main-sous-titre').textContent = "Ce poste est actuellement réservé ou hors service";
+        zone.innerHTML = `<button class="btn-primary" disabled>DÉSACTIVÉ</button>`;
+        msg.textContent = "";
+        return;
+    }
+    if (etat === 'disponible') {
+        $('main-titre').textContent = "Poste disponible";
+        $('main-sous-titre').textContent = "Installez-vous et cliquez sur le bouton pour démarrer";
+        zone.innerHTML = `<button id="btn-activer" class="btn-primary" onclick="postAction('activer')">▶ ACTIVER CE POSTE</button>`;
+        msg.textContent = "";
+        return;
+    }
+
+    $('main-titre').textContent = "Poste indisponible";
+    $('main-sous-titre').textContent = "Rendez-vous à l'accueil du cybercafé";
+    zone.innerHTML = `<button class="btn-primary" disabled>INDISPONIBLE</button>`;
+    msg.textContent = "";
+}
+
+function postAction(action) {
+    if (occupe) return;
+    occupe = true;
+    msg.innerHTML = '<span class="spinner"></span>Traitement de la demande…';
+    msg.className = 'msg';
+
+    if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage(action);
+    }
+    setTimeout(() => { occupe = false; }, 3000);
+}
+
+const arret = $('arret');
+function majArret(r) {
+    if (r > 0) {
+        arret.style.display = 'flex';
+        $('arretTxt').textContent = 'Extinction automatique du poste dans';
+        $('arretNum').textContent = r;
+        $('arretAnnuler').style.display = '';
+    } else if (r === 0) {
+        arret.style.display = 'flex';
+        $('arretTxt').textContent = 'Extinction en cours…';
+        $('arretNum').textContent = '';
+        $('arretAnnuler').style.display = 'none';
+    } else {
+        arret.style.display = 'none';
+        msg.textContent = r === -1 ? 'Extinction annulée.' : "Échec de l'extinction.";
+        setTimeout(() => afficherEtat(), 4000);
+    }
+}
+$('arretAnnuler').addEventListener('click', () => {
+    if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage('annuler_arret');
+});
+
+// Réception dynamique des données du serveur
+if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', ev => {
+        const d = ev.data || {};
+        if (d.type === 'infos') {
+            const elPoste = $('poste');
+            if (d.poste) {
+                elPoste.textContent = d.poste.toUpperCase();
+                elPoste.style.display = 'inline-flex';
+            } else {
+                elPoste.style.display = 'none';
+            }
+            etat = d.etat || 'serveur_injoignable';
+            afficherEtat();
+        } else if (d.type === 'branding') {
+            appliquerBranding(d);
+        } else if (d.type === 'activation') {
+            if (d.statut === 'encours') {
+                msg.innerHTML = '<span class="spinner"></span>Activation du poste…';
+            } else if (d.statut === 'ok') {
+                msg.textContent = d.message || 'Poste débloqué !';
+                msg.className = 'msg ok';
+            } else {
+                occupe = false;
+                msg.textContent = d.message || 'Impossible d\'activer le poste.';
+                msg.className = 'msg err';
+            }
+        } else if (d.type === 'arret') {
+            majArret(d.restant);
+        }
+    });
+}
+
+function horloge() {
+    const d = new Date();
+    $('heure').textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    $('date').textContent = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
+horloge();
+setInterval(horloge, 1000);
+afficherEtat();
+</script>
+
+<!-- ══════════ PANNEAU DE SIMULATION TOUS SCÉNARIOS ══════════ -->
+<div id="simu-bar" style="position:fixed; bottom:16px; left:50%; transform:translateX(-50%); z-index:999; 
+     background:rgba(24,24,27,0.95); border:1px solid rgba(255,255,255,0.15); border-radius:18px; 
+     padding:12px 20px; display:flex; flex-wrap:wrap; align-items:center; gap:12px; backdrop-filter:blur(20px); 
+     box-shadow:0 20px 50px rgba(0,0,0,0.8); font-family:sans-serif; font-size:12px; color:#fff;">
+
+    <span style="font-weight:800; color:#a1a1aa; text-transform:uppercase; letter-spacing:1px; margin-right:4px;">🎮 Scénarios :</span>
+
+    <!-- Boutons d'état -->
+    <button onclick="simulerEtat('disponible')" style="background:#8b5cf6; color:#fff; border:0; padding:6px 12px; border-radius:8px; font-weight:700; cursor:pointer;">Disponible</button>
+    <button onclick="simulerEtat('suspendu')" style="background:#10b981; color:#fff; border:0; padding:6px 12px; border-radius:8px; font-weight:700; cursor:pointer;">En pause / Suspendu</button>
+    <button onclick="simulerEtat('cable_debranche')" style="background:#ef4444; color:#fff; border:0; padding:6px 12px; border-radius:8px; font-weight:700; cursor:pointer;">Câble débranché</button>
+    <button onclick="simulerEtat('serveur_injoignable')" style="background:#f59e0b; color:#fff; border:0; padding:6px 12px; border-radius:8px; font-weight:700; cursor:pointer;">Serveur coupé</button>
+    <button onclick="simulerEtat('desactive')" style="background:#3f3f46; color:#a1a1aa; border:0; padding:6px 12px; border-radius:8px; font-weight:700; cursor:pointer;">Désactivé</button>
+    <button onclick="simulerExtinction(30)" style="background:#d97706; color:#fff; border:0; padding:6px 12px; border-radius:8px; font-weight:700; cursor:pointer;">⏳ Extinction 30s</button>
+
+    <span style="height:18px; width:1px; background:rgba(255,255,255,0.2); margin:0 4px;"></span>
+
+    <!-- Personnalisation en direct -->
+    <span style="font-weight:700; color:#a1a1aa;">Nom poste :</span>
+    <input id="simu-poste" type="text" value="CLIENT 01" oninput="simulerPoste(this.value)" 
+           style="background:#09090b; border:1px solid rgba(255,255,255,0.2); border-radius:6px; color:#fff; padding:4px 8px; width:95px; font-size:12px; font-weight:700;">
+
+    <span style="font-weight:700; color:#a1a1aa;">Couleur :</span>
+    <input type="color" value="#8b5cf6" onchange="simulerCouleur(this.value)" style="border:0; width:28px; height:28px; border-radius:6px; cursor:pointer; background:none;">
+
+    <button onclick="simulerLogo()" style="background:#27272a; border:1px solid rgba(255,255,255,0.2); color:#fff; padding:6px 10px; border-radius:8px; font-weight:600; cursor:pointer;">🖼️ Basculer Logo</button>
+
+    <button onclick="document.getElementById('simu-bar').style.display='none'" title="Cacher cette barre (rafraîchir la page pour la revoir)"
+            style="background:none; border:0; color:#71717a; cursor:pointer; font-weight:800; font-size:14px; margin-left:6px;">✕</button>
+</div>
+
+<script>
+// Moteur de simulation interactif
+let logoBascule = false;
+let chronoSimu = null;
+
+function simulerEtat(e) {
+    if (chronoSimu) clearInterval(chronoSimu);
+    document.getElementById('arret').style.display = 'none';
+    etat = e;
+    afficherEtat();
+}
+
+function simulerPoste(nom) {
+    const el = document.getElementById('poste');
+    if (nom.trim()) {
+        el.textContent = nom.toUpperCase();
+        el.style.display = 'inline-flex';
+    } else {
+        el.style.display = 'none';
+    }
+}
+
+function simulerCouleur(hex) {
+    document.documentElement.style.setProperty('--accent', hex);
+    document.documentElement.style.setProperty('--accent-glow', hex + '44');
+}
+
+function simulerLogo() {
+    logoBascule = !logoBascule;
+    if (logoBascule) {
+        // Simule un logo image personnalisé uploadé dans l'interface web
+        appliquerBranding({
+            nom: 'MATRIX CYBER',
+            slogan: 'Connexion Ultra Haut Débit & Gaming',
+            couleur: document.documentElement.style.getPropertyValue('--accent') || '#8b5cf6',
+            logo: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=200&h=80&fit=crop&q=80'
+        });
+    } else {
+        // Rétablit le logo par défaut
+        appliquerBranding({
+            nom: 'CYBER MANAGER',
+            slogan: 'Espace Numérique',
+            couleur: '#8b5cf6',
+            logo: null
+        });
+    }
+}
+
+function simulerExtinction(sec) {
+    let r = sec;
+    majArret(r);
+    if (chronoSimu) clearInterval(chronoSimu);
+    chronoSimu = setInterval(() => {
+        r--;
+        majArret(r);
+        if (r <= 0) clearInterval(chronoSimu);
+    }, 1000);
+}
+
+// Initialisation au chargement
+window.addEventListener('DOMContentLoaded', () => {
+    simulerPoste('CLIENT 01');
+    simulerEtat('disponible');
+});
+</script>
+</body>
+
+</html>

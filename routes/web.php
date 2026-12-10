@@ -25,6 +25,7 @@ use App\Http\Controllers\VersionsController;
 use App\Http\Controllers\ParcController;
 use App\Http\Controllers\IncidentController;
 use App\Http\Controllers\ResilienceParametresController;
+use App\Http\Controllers\RevisionController;
 
 /*
 |--------------------------------------------------------------------------
@@ -187,6 +188,7 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
 
     // MikroTik — statut
     Route::get('/mikrotik/statut', [MikroTikStatusController::class, 'show'])->name('mikrotik.statut');
+    Route::get('/api/revision', [RevisionController::class, 'show'])->name('revision');
 
     // HotSpot
     Route::get('/hotspot', [HotspotController::class, 'index'])->name('hotspot.index');
@@ -231,6 +233,7 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
         Route::post('/wifi/alarme/son',           [WifiAlarmController::class, 'uploader'])->name('wifi.alarme.son');
         Route::post('/wifi/alarme/son/choisir',   [WifiAlarmController::class, 'choisirSon'])->name('wifi.alarme.son.choisir');
         Route::delete('/wifi/alarme/son',         [WifiAlarmController::class, 'supprimerSon'])->name('wifi.alarme.son.supprimer');
+        Route::get('/wifi/alarme/son/lire',       [WifiAlarmController::class, 'lire'])->name('wifi.alarme.son.lire');
         Route::post('/wifi/alarme/reinitialiser', [WifiAlarmController::class, 'reinitialiser'])->name('wifi.alarme.reinitialiser');
 
         // Portail Captif (Admin)
@@ -252,6 +255,14 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
 Route::get('/portail', [PortailController::class, 'login'])->name('portail.login');
 Route::get('/portail/dashboard', [PortailController::class, 'dashboard'])->name('portail.dashboard');
 Route::get('/api/portail/stats', [PortailController::class, 'apiStats'])->name('portail.api');
+Route::get('/api/sante', [\App\Http\Controllers\SanteController::class, 'show'])
+    ->withoutMiddleware([
+        \Illuminate\Cookie\Middleware\EncryptCookies::class,
+        \Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse::class,
+        \Illuminate\Session\Middleware\StartSession::class,
+        \Illuminate\View\Middleware\ShareErrorsFromSession::class,
+        \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,
+    ])->name('sante');
 
 /*
 |--------------------------------------------------------------------------

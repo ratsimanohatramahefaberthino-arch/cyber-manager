@@ -287,6 +287,10 @@ class PosteController extends Controller
     private function donnees(Poste $p): array
     {
         $etat = $p->etatAffiche();
+        // L'Écran n'est plus vu (PC débranché du Gardien, session admin Windows…) : on n'affiche plus « Disponible »
+        if ($etat !== Poste::ETAT_DESACTIVE && $p->ecranAbsent()) {
+            $etat = Poste::ETAT_HORS_LIGNE;
+        }
         $s    = $p->sessionActive();
         if (!$s && $etat === Poste::ETAT_DESACTIVE) $s = $p->sessions()->latest()->first();
 

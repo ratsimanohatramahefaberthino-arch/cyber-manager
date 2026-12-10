@@ -39,6 +39,7 @@ class Poste extends Model
         'hotspot_username', 'hotspot_password',
         'derniere_ip_vue', 'conflit_identite_at',
         'internet_etat', 'internet_maj_at',
+        'ecran_actif', 'ecran_vu_at',
     ];
 
     protected $casts = [
@@ -47,6 +48,8 @@ class Poste extends Model
         'dernier_heartbeat' => 'datetime',
         'conflit_identite_at' => 'datetime',
         'internet_maj_at' => 'datetime',
+        'ecran_actif' => 'boolean', 
+        'ecran_vu_at' => 'datetime',
     ];
 
     protected $hidden = ['agent_token', 'hotspot_password'];
@@ -97,6 +100,21 @@ class Poste extends Model
         return $this->estEnLigne()
             && $this->etat !== self::ETAT_HORS_LIGNE
             && $this->etat !== self::ETAT_DESACTIVE;
+    }
+
+    /**
+     * L'Écran de verrouillage n'est plus vu depuis plus que le délai de résilience
+     * (PC débranché du Gardien, session administrateur Windows ouverte, Écran tué…).
+     * null = ancien Gardien qui ne rapporte rien : on ne conclut jamais « absent ».
+     */
+    public function ecranAbsent(): bool
+    {
+        if ($this->ecran_actif !== false) {
+            return false;
+        }
+
+        return $this->ecran_vu_at === null
+            || $this->ecran_vu_at->lt(now()->subSeconds(self::delaiHorsLigne()));
     }
 
     public function etatAffiche(): string

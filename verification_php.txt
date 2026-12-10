@@ -1,0 +1,1251 @@
+# VÉRIFICATION DES MODIFICATIONS PHP AUTONOME
+
+--- START OF FILE: cyber-manager-server\installer\php.ini.modele ---
+; ============================================================================
+;  Cyber Manager - modèle de php.ini (SOURCE UNIQUE)
+;  Aucun chemin en dur : les {{JETONS}} sont remplacés au démarrage par
+;  GenerateurPhpIni.cs (serveur) et par assembler-bundle.ps1 (test de fabrication).
+;  Les lignes « extension=xxx » décident aussi des DLL embarquées dans le bundle.
+; ============================================================================
+[PHP]
+engine=On
+short_open_tag=Off
+precision=14
+serialize_precision=-1
+output_buffering=4096
+zend.enable_gc=On
+zend.exception_ignore_args=On
+expose_php=Off
+enable_dl=Off
+variables_order="GPCS"
+request_order="GP"
+default_mimetype="text/html"
+default_charset="UTF-8"
+
+max_execution_time=120
+max_input_time=120
+memory_limit=256M
+default_socket_timeout=60
+
+; Production : rien à l'écran, tout dans le journal
+error_reporting=E_ALL & ~E_DEPRECATED & ~E_STRICT
+display_errors=Off
+display_startup_errors=Off
+log_errors=On
+error_log="{{LOGS_DIR}}\php_error.log"
+
+; Envoi de fichiers (sons d'alarme jusqu'à 10 Mo)
+file_uploads=On
+upload_max_filesize=12M
+post_max_size=14M
+max_file_uploads=20
+upload_tmp_dir="{{TEMP_DIR}}"
+sys_temp_dir="{{TEMP_DIR}}"
+session.save_path="{{SESSIONS_DIR}}"
+
+allow_url_fopen=On
+allow_url_include=Off
+date.timezone="UTC"
+
+extension_dir="{{EXT_DIR}}"
+
+; Extensions (ajouter ici, et seulement ici, toute extension réellement requise)
+extension=curl
+extension=fileinfo
+extension=mbstring
+extension=openssl
+extension=pdo_sqlite
+extension=sockets
+extension=zip
+
+; Certificats pour les appels HTTPS sortants (ligne vide si le bundle n'en contient pas)
+{{CA_LIGNES}}
+--- END OF FILE: cyber-manager-server\installer\php.ini.modele ---
+
+--- START OF FILE: cyber-manager-server\CyberManager.Server.Common\GenerateurPhpIni.cs ---
+using System.Text;
+
+namespace CyberManager.Server.Common;
+
+/// <summary>
+/// Rend le modèle php.ini.modele (embarqué dans l'assemblage) avec les chemins RÉELS de cette machine
+/// et l'écrit dans ProgramData\CyberManager\runtime\php.ini. Aucun chemin n'est jamais écrit en dur :
+/// tout est déduit de l'emplacement de php-cgi.exe et des dossiers de données.
+/// Idempotent (n'écrit que si le contenu change), sûr entre processus (écriture atomique).
+/// Ne pas modifier ce fichier à la main : il est régénéré à chaque lancement de PHP.
+/// </summary>
+public static class GenerateurPhpIni
+{
+    private static readonly UTF8Encoding Utf8 = new(false);
+    private static readonly object Verrou = new();
+
+    public static string Fichier => Path.Combine(Chemins.Runtime, "php.ini");
+
+    /// <summary>Garantit que php.ini est à jour ; renvoie le dossier à donner à PHPRC.</summary>
+    public static string Assurer()
+    {
+        lock (Verrou)
+        {
+            var contenu = Rendre();
+            Directory.CreateDirectory(Chemins.Runtime);
+
+            var cible = Fichier;
+            if (File.Exists(cible) && File.ReadAllText(cible, Utf8) == contenu)
+            {
+                return Chemins.Runtime;
+            }
+
+            var temporaire = cible + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temporaire, contenu, Utf8);
+            File.Move(temporaire, cible, true);
+            return Chemins.Runtime;
+        }
+    }
+
+    public static string Rendre()
+    {
+        var dossierPhp = Path.GetDirectoryName(Chemins.PhpCgi)
+            ?? throw new InvalidOperationException("Dossier de PHP introuvable.");
+        var ext = Path.Combine(dossierPhp, "ext");
+        if (!Directory.Exists(ext))
+        {
+            throw new DirectoryNotFoundException($"Dossier d'extensions PHP introuvable : {ext}");
+        }
+
+        var ca = Path.Combine(dossierPhp, "ssl", "cacert.pem");
+        var lignesCa = File.Exists(ca)
+            ? $"curl.cainfo=\"{Citer(ca)}\"\r\nopenssl.cafile=\"{Citer(ca)}\""
+            : "; (aucun bundle de certificats dans le bundle PHP)";
+
+        return Modele()
+            .Replace("{{EXT_DIR}}", Citer(ext))
+            .Replace("{{TEMP_DIR}}", Citer(Chemins.Temp))
+            .Replace("{{LOGS_DIR}}", Citer(Chemins.Logs))
+            .Replace("{{SESSIONS_DIR}}", Citer(Path.Combine(Chemins.Storage, "framework", "sessions")))
+            .Replace("{{CA_LIGNES}}", lignesCa);
+    }
+
+    private static string Modele()
+    {
+        using var flux = typeof(GenerateurPhpIni).Assembly.GetManifestResourceStream("php.ini.modele")
+            ?? throw new InvalidOperationException("Le modèle php.ini.modele est absent de l'assemblage.");
+        using var lecteur = new StreamReader(flux, Utf8);
+        return lecteur.ReadToEnd();
+    }
+
+    /// <summary>Valeur placée entre guillemets dans le php.ini : retire le « \ » final et refuse ce qui casserait la syntaxe.</summary>
+    private static string Citer(string chemin)
+    {
+        var c = chemin.TrimEnd('\\', '/');
+        if (c.Contains('"') || c.Contains("${"))
+        {
+            throw new InvalidOperationException($"Chemin incompatible avec php.ini : {c}");
+        }
+
+        return c;
+    }
+}
+--- END OF FILE: cyber-manager-server\CyberManager.Server.Common\GenerateurPhpIni.cs ---
+
+--- START OF FILE: cyber-manager-server\CyberManager.Server.Common\CyberManager.Server.Common.csproj ---
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>CyberManager.Server.Common</RootNamespace>
+    <AssemblyName>CyberManager.Server.Common</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\installer\php.ini.modele" LogicalName="php.ini.modele" />
+  </ItemGroup>
+
+</Project>
+--- END OF FILE: cyber-manager-server\CyberManager.Server.Common\CyberManager.Server.Common.csproj ---
+
+--- START OF FILE: cyber-manager-server\CyberManager.Server.Host\EnvironnementPhp.cs ---
+using System.Diagnostics;
+using CyberManager.Server.Common;
+
+namespace CyberManager.Server.Host;
+
+/// <summary>
+/// Variables d'environnement imposées à TOUS les processus PHP et à Caddy (§2.2.3 du cahier) :
+/// Laravel est en lecture seule dans Program Files et écrit dans ProgramData.
+/// Ces variables priment sur le .env (le dotenv de Laravel ne les écrase pas).
+/// </summary>
+internal static class EnvironnementPhp
+{
+    public static void Appliquer(ProcessStartInfo psi, IDictionary<string, string>? supplement = null)
+    {
+        var env = psi.Environment;
+
+        env["CYBER_DONNEES_DIR"] = Chemins.Donnees;
+        env["CYBER_CADDY"] = Chemins.Caddy;
+        env["CYBER_PHP_CGI"] = Chemins.PhpCgi;
+        env["CYBER_SERVICE_HOTE"] = "1";
+
+        env["DB_CONNECTION"] = "sqlite";
+        env["DB_DATABASE"] = Chemins.BaseSqlite;
+        env["APP_STORAGE_PATH"] = Chemins.Storage;
+
+        env["APP_SERVICES_CACHE"] = Path.Combine(Chemins.Cache, "services.php");
+        env["APP_PACKAGES_CACHE"] = Path.Combine(Chemins.Cache, "packages.php");
+        env["APP_CONFIG_CACHE"] = Path.Combine(Chemins.Cache, "config.php");
+        env["APP_ROUTES_CACHE"] = Path.Combine(Chemins.Cache, "routes-v7.php");
+        env["APP_EVENTS_CACHE"] = Path.Combine(Chemins.Cache, "events.php");
+
+        // Le compte de service n'a pas forcément de dossier temporaire utilisable
+        env["TMP"] = Chemins.Temp;
+        env["TEMP"] = Chemins.Temp;
+
+        // php.ini : généré à chaque lancement à partir du modèle du projet, avec les chemins réels de CETTE machine.
+        // PHPRC l'impose ; PHP_INI_SCAN_DIR vide empêche tout fichier supplémentaire (XAMPP, PHPRC hérité, C:\Windows\php.ini...).
+        var dossierPhp = Path.GetDirectoryName(Chemins.PhpCgi) ?? "";
+        env["PHPRC"] = GenerateurPhpIni.Assurer();
+        env["PHP_INI_SCAN_DIR"] = "";
+
+        // Caddy (admin off) : évite toute dépendance au profil utilisateur (%AppData%) du compte de service
+        env["XDG_CONFIG_HOME"] = Path.Combine(Chemins.Runtime, "caddy-config");
+        env["XDG_DATA_HOME"] = Path.Combine(Chemins.Runtime, "caddy-data");
+
+        // DLL des extensions PHP
+        var pathActuel = env.TryGetValue("PATH", out var p) ? p : "";
+        env["PATH"] = dossierPhp + ";" + pathActuel;
+
+        if (supplement != null)
+        {
+            foreach (var (cle, valeur) in supplement)
+            {
+                env[cle] = valeur;
+            }
+        }
+    }
+}
+--- END OF FILE: cyber-manager-server\CyberManager.Server.Host\EnvironnementPhp.cs ---
+
+--- START OF FILE: cyber-manager-server\CyberManager.Server.Setup\Execution.cs ---
+using System.Diagnostics;
+using System.Text;
+using CyberManager.Server.Host;
+
+namespace CyberManager.Server.Setup;
+
+internal sealed record ResultatExecution(int? Code, string Sortie, string Erreur, bool DelaiDepasse)
+{
+    public bool Ok => Code == 0 && !DelaiDepasse;
+
+    public string Extrait()
+    {
+        if (DelaiDepasse) return "délai dépassé";
+
+        var texte = (Erreur.Trim().Length > 0 ? Erreur : Sortie).Trim();
+        return texte.Length > 400 ? texte[..400] + "…" : texte;
+    }
+}
+
+/// <summary>Lance un programme sans fenêtre, avec délai maximal, et option d'entrée standard (jamais d'argument secret).</summary>
+internal static class Execution
+{
+    private static readonly UTF8Encoding Utf8 = new(false);
+
+    public static ResultatExecution Lancer(
+        string exe,
+        IEnumerable<string> arguments,
+        TimeSpan delai,
+        string? dossier = null,
+        string? entree = null,
+        bool environnementPhp = false)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = entree != null,
+            StandardOutputEncoding = Utf8,
+            StandardErrorEncoding = Utf8
+        };
+
+        if (entree != null) psi.StandardInputEncoding = Utf8;
+        if (dossier != null && Directory.Exists(dossier)) psi.WorkingDirectory = dossier;
+
+        foreach (var a in arguments) psi.ArgumentList.Add(a);
+
+        if (environnementPhp)
+        {
+            try { EnvironnementPhp.Appliquer(psi); }
+            catch (Exception ex)
+            {
+                return new ResultatExecution(null, "", "Préparation de PHP impossible : " + ex.Message, false);
+            }
+        }
+
+        var sortie = new StringBuilder();
+        var erreur = new StringBuilder();
+
+        using var p = new Process { StartInfo = psi };
+        p.OutputDataReceived += (_, e) => { if (e.Data != null) lock (sortie) sortie.AppendLine(e.Data); };
+        p.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (erreur) erreur.AppendLine(e.Data); };
+
+        try
+        {
+            p.Start();
+        }
+        catch (Exception ex)
+        {
+            return new ResultatExecution(null, "", $"Impossible de lancer {exe} : {ex.Message}", false);
+        }
+
+        p.BeginOutputReadLine();
+        p.BeginErrorReadLine();
+
+        if (entree != null)
+        {
+            try
+            {
+                p.StandardInput.Write(entree);
+                p.StandardInput.Close();
+            }
+            catch
+            {
+                // le processus s'est terminé avant d'avoir lu : son code de sortie le dira
+            }
+        }
+
+        if (!p.WaitForExit((int)delai.TotalMilliseconds))
+        {
+            try { p.Kill(true); } catch { /* déjà terminé */ }
+
+            return new ResultatExecution(null, sortie.ToString(), erreur.ToString(), true);
+        }
+
+        p.WaitForExit();   // vide les flux asynchrones
+
+        return new ResultatExecution(p.ExitCode, sortie.ToString(), erreur.ToString(), false);
+    }
+}
+--- END OF FILE: cyber-manager-server\CyberManager.Server.Setup\Execution.cs ---
+
+--- START OF FILE: cyber-manager-server\CyberManager.Server.Setup\EtapeBase.cs ---
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CyberManager.Server.Common;
+
+namespace CyberManager.Server.Setup;
+
+public sealed class BilanInstaller
+{
+    public bool Ok { get; set; }
+    public string? Base { get; set; }
+    public string? Admin { get; set; }
+    public int? PortHttp { get; set; }
+    public string? CodeInstallation { get; set; }
+    public List<string> Erreurs { get; set; } = new();
+    public List<string> Avertissements { get; set; } = new();
+}
+
+/// <summary>
+/// Lance « php artisan serveur:installer » avec le MÊME environnement que le service (EnvironnementPhp).
+/// La demande (dont le mot de passe) passe par l'entrée standard : rien dans la ligne de commande, rien sur le disque,
+/// et le JSON en UTF-8 évite les accents corrompus par les arguments Windows.
+/// </summary>
+internal static class EtapeBase
+{
+    public static EtapeResultat Executer(Demande d, RapportMiseEnPlace rapport)
+    {
+        if (!File.Exists(Chemins.PhpCli)) return EtapeResultat.Echouee($"php.exe est introuvable : {Chemins.PhpCli}");
+        if (!File.Exists(Chemins.Artisan)) return EtapeResultat.Echouee($"artisan est introuvable : {Chemins.Artisan}");
+
+        var charge = new Dictionary<string, object?>
+        {
+            ["nom_cyber"] = d.NomCyber,
+            ["admin_nom"] = d.AdminNom,
+            ["admin_email"] = d.AdminEmail,
+            ["mot_de_passe"] = d.MotDePasse,
+            ["port_http"] = d.PortHttp
+        };
+
+        var r = Execution.Lancer(
+            Chemins.PhpCli,
+            new[] { "artisan", "serveur:installer", "--stdin", "--json" },
+            TimeSpan.FromMinutes(10),
+            Chemins.App,
+            JsonSerializer.Serialize(charge),
+            environnementPhp: true);
+
+        var bilan = JsonDernierObjet.Lire<BilanInstaller>(r.Sortie);
+        if (bilan == null)
+        {
+            var queue = "";
+            try
+            {
+                var journalPhp = Path.Combine(Chemins.Logs, "php_error.log");
+                if (File.Exists(journalPhp)) queue = string.Join(" | ", File.ReadLines(journalPhp).TakeLast(4));
+            }
+            catch { /* journal illisible : on garde le message de base */ }
+
+            return EtapeResultat.Echouee("serveur:installer n'a renvoyé aucun résultat : " + r.Extrait()
+                + (queue.Length > 0 ? " — Journal PHP : " + queue : ""));
+        }
+
+        rapport.Base = bilan.Base;
+        rapport.Admin = bilan.Admin;
+        rapport.CodeInstallation = bilan.CodeInstallation;
+        if (bilan.PortHttp != null) rapport.PortHttp = bilan.PortHttp;
+
+        if (!bilan.Ok)
+        {
+            return EtapeResultat.Echouee(bilan.Erreurs.Count > 0 ? string.Join(" ", bilan.Erreurs) : "serveur:installer a échoué : " + r.Extrait());
+        }
+
+        // Base créée ou complétée avec le code de cette version : le schéma est à jour, on le note.
+        // (Sur une base existante, c'est le service qui sauvegarde, migre, puis écrit ce fichier.)
+        if (bilan.Base is "creee" or "completee")
+        {
+            try
+            {
+                Directory.CreateDirectory(Chemins.Etat);
+                File.WriteAllText(Chemins.VersionInstallee, rapport.VersionCible);
+            }
+            catch (Exception ex)
+            {
+                JournalInstall.Ecrire("Version installée non enregistrée : " + ex.Message);
+            }
+        }
+
+        var detail = bilan.Base switch
+        {
+            "creee" => "Base de données créée et migrée, administrateur créé.",
+            "completee" => "Base incomplète complétée (sauvegarde préalable), administrateur créé.",
+            "existante" => "Base existante conservée telle quelle (le service la sauvegardera avant toute migration).",
+            _ => "Base laissée inchangée."
+        };
+
+        var etape = bilan.Base == "existante" ? EtapeResultat.Gardee(detail) : EtapeResultat.Reussie(detail);
+        etape.Alertes.AddRange(bilan.Avertissements);
+        return etape;
+    }
+}
+--- END OF FILE: cyber-manager-server\CyberManager.Server.Setup\EtapeBase.cs ---
+
+--- START OF FILE: cyber-manager\app\Console\Commands\ServeurPreparer.php ---
+<?php
+
+namespace App\Console\Commands;
+
+use App\Services\Moteur\ChoixPorts;
+use App\Services\Moteur\EtatMoteur;
+use App\Services\Moteur\GenerateurCaddyfile;
+use App\Services\Moteur\Processus;
+use App\Services\ParametresMoteur;
+use App\Services\ParametresResilience;
+use App\Services\ReseauService;
+use Illuminate\Console\Command;
+use RuntimeException;
+
+/**
+ * Prépare le moteur d'exécution autonome (Caddy + pool php-cgi). À lancer MOTEUR ARRÊTÉ (le service Windows le fera).
+ *
+ *  1. contrôle le bundle (caddy.exe, php-cgi.exe) et lance de vrais tests dessus ;
+ *  2. choisit les ports par test réel (HTTP puis FastCGI) ;
+ *  3. génère le Caddyfile, le fait valider par Caddy, l'écrit de façon atomique ;
+ *  4. écrit ports.json (source de vérité du service Windows) EN DERNIER.
+ *
+ * En cas d'erreur, RIEN n'est écrit : le dernier état valide reste en place.
+ */
+class ServeurPreparer extends Command
+{
+    /** Extensions exigées de php-cgi (« openssl » : chiffrement de Laravel, APP_KEY). */
+    private const EXTENSIONS_REQUISES = ['pdo_sqlite', 'curl', 'mbstring', 'sockets', 'fileinfo', 'openssl'];
+
+    private const PHP_MINIMUM = '8.2.0';
+
+    /** Un worker php-cgi se termine proprement après ce nombre de requêtes (le service le relance) : évite les fuites mémoire. */
+    private const FCGI_MAX_REQUESTS = '500';
+    private const UPLOAD_MAX_FILESIZE = '12M';
+    private const POST_MAX_SIZE       = '14M';
+
+    protected $signature = 'serveur:preparer
+        {--json : Resultat au format JSON (pour le service Windows)}
+        {--simuler : Calcule et teste tout, sans rien ecrire}
+        {--http-port= : Impose le port HTTP (echoue s il est occupe)}
+        {--workers= : Impose le nombre de processus php-cgi (2 a 8)}';
+
+    protected $description = 'Prépare le moteur autonome : ports libres, Caddyfile validé, ports.json';
+
+    public function handle(EtatMoteur $etat, ChoixPorts $ports, GenerateurCaddyfile $generateur): int
+    {
+        $simuler = (bool) $this->option('simuler');
+
+        $bilan = [
+            'ok'                   => false,
+            'simulation'           => $simuler,
+            'erreurs'              => [],
+            'avertissements'       => [],
+            'tests'                => [],
+            'etat'                 => null,
+            'modifie'              => null,
+            'caddyfile_modifie'    => null,
+            'sauvegarde_caddyfile' => null,
+        ];
+
+        try {
+            $httpImpose    = $this->optionEntiere('http-port', 1, 65535);
+            $workersImpose = $this->optionEntiere('workers', ChoixPorts::WORKERS_MIN, ChoixPorts::WORKERS_MAX);
+        } catch (RuntimeException $e) {
+            $bilan['erreurs'][] = $e->getMessage();
+
+            return $this->terminer($bilan);
+        }
+
+        $caddy          = $etat->cheminCaddy();
+        $phpCgi         = $etat->cheminPhpCgi();
+        $racinePublique = realpath(public_path()) ?: public_path();
+
+        // 1. Bundle et tests réels des programmes
+        $caddyPresent = is_file($caddy);
+        $phpPresent   = is_file($phpCgi);
+
+        if (!$caddyPresent) {
+            $bilan['erreurs'][] = "caddy.exe introuvable : {$caddy}";
+        }
+        if (!$phpPresent) {
+            $bilan['erreurs'][] = "php-cgi.exe introuvable : {$phpCgi}";
+        }
+        if (!is_file($racinePublique . DIRECTORY_SEPARATOR . 'index.php')) {
+            $bilan['erreurs'][] = "public/index.php introuvable dans : {$racinePublique}";
+        }
+
+        if ($caddyPresent) {
+            $this->testerCaddy($caddy, $bilan);
+        }
+        if ($phpPresent) {
+            $this->testerPhpCgi($phpCgi, $bilan);
+            $this->verifierLimitesEnvoi($phpCgi, $bilan);
+        }
+
+        // 2. Cartes réseau (information : Caddy écoute sur toutes)
+        $interfaces = ReseauService::toutes();
+        if ($interfaces === []) {
+            $bilan['avertissements'][] = 'Aucune carte réseau détectée : le serveur écoutera quand même sur toutes les interfaces.';
+        }
+
+        // 3. Ports
+        $precedent = $etat->lire();
+
+        try {
+            $http = $ports->choisirHttp(
+                ParametresMoteur::portHttpPrefere(),
+                ParametresMoteur::portsHttpRepli(),
+                $precedent['http_port'] ?? null,
+                $httpImpose
+            );
+
+            $nombre = $workersImpose ?? $ports->nombreWorkers(ParametresMoteur::workersAuto(), ParametresMoteur::workersNombre());
+            $fastcgi = $ports->choisirFastcgi($nombre, [$http['port']], $precedent['fastcgi_ports'] ?? []);
+        } catch (\Throwable $e) {
+            $bilan['erreurs'][] = $e->getMessage();
+
+            return $this->terminer($bilan);
+        }
+
+        if ($http['origine'] === 'systeme') {
+            $bilan['avertissements'][] = "Aucun port habituel n'était libre : le système a choisi {$http['port']}. Les postes suivront grâce à la découverte automatique.";
+        } elseif ($http['origine'] === 'repli') {
+            $bilan['avertissements'][] = "Le port préféré est occupé : le port {$http['port']} sera utilisé. Les postes suivront grâce à la découverte automatique.";
+        }
+
+        // 4. Caddyfile : validation par Caddy lui-même
+        $contenu = null;
+        if ($caddyPresent) {
+            $contenu = $this->choisirCaddyfile($generateur, $caddy, $http['port'], $fastcgi, $racinePublique, $etat, $simuler, $bilan);
+        }
+
+        // 5. Écriture (Caddyfile d'abord, ports.json en dernier)
+        if ($bilan['erreurs'] === [] && $contenu !== null) {
+            $nouveau = $this->construireEtat($etat, $http, $fastcgi, $interfaces, $caddy, $phpCgi, $racinePublique, $contenu);
+
+            $bilan['modifie'] = $precedent === null || $this->sansHorodatage($precedent) !== $this->sansHorodatage($nouveau);
+            $bilan['etat']    = $nouveau;
+
+            if (!$simuler) {
+                try {
+                    $etat->assurerDossiers();
+                    $resultat = $generateur->installer($contenu, $etat->fichierCaddyfile());
+                    $bilan['caddyfile_modifie']    = $resultat['modifie'];
+                    $bilan['sauvegarde_caddyfile'] = $resultat['sauvegarde'];
+                    $etat->ecrire($nouveau);
+                } catch (\Throwable $e) {
+                    $bilan['erreurs'][] = 'Écriture impossible : ' . $e->getMessage();
+                }
+            }
+        }
+
+        return $this->terminer($bilan);
+    }
+
+    // ------------------------------------------------------------------
+    // Caddyfile
+    // ------------------------------------------------------------------
+
+    /** Essaie le profil robuste puis le profil minimal ; renvoie le contenu validé (ou null avec une erreur). */
+    private function choisirCaddyfile(GenerateurCaddyfile $generateur, string $caddy, int $portHttp, array $fastcgi, string $racine, EtatMoteur $etat, bool $simuler, array &$bilan): ?string
+    {
+        $journalReel       = $etat->dossierLogs() . DIRECTORY_SEPARATOR . 'caddy.log';
+        $journalValidation = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cyber-manager-validation-caddy.log';
+        $derniereErreur    = '';
+
+        foreach ([true, false] as $robuste) {
+            try {
+                $contenu = $generateur->generer($portHttp, $fastcgi, $racine, $journalReel, $robuste);
+                // En simulation, on valide avec un journal temporaire pour ne rien créer dans ProgramData.
+                $aValider = $simuler
+                    ? $generateur->generer($portHttp, $fastcgi, $racine, $journalValidation, $robuste)
+                    : $contenu;
+            } catch (\Throwable $e) {
+                $bilan['erreurs'][] = 'Caddyfile impossible à générer : ' . $e->getMessage();
+
+                return null;
+            }
+
+            $validation = $generateur->valider($aValider, $caddy);
+            if ($simuler) {
+                @unlink($journalValidation);
+            }
+
+            if ($validation['valide']) {
+                $bilan['tests']['caddyfile'] = ['ok' => true, 'profil' => $robuste ? 'robuste' : 'minimal'];
+                if (!$robuste) {
+                    $bilan['avertissements'][] = 'Caddy a refusé les options de réessai : profil minimal utilisé (' . $derniereErreur . ').';
+                }
+
+                return $contenu;
+            }
+
+            $derniereErreur = $validation['message'];
+        }
+
+        $bilan['tests']['caddyfile'] = ['ok' => false];
+        $bilan['erreurs'][] = 'Le Caddyfile est refusé par Caddy : ' . $derniereErreur;
+
+        return null;
+    }
+
+    // ------------------------------------------------------------------
+    // Tests des programmes du bundle
+    // ------------------------------------------------------------------
+
+    private function testerCaddy(string $caddy, array &$bilan): void
+    {
+        $r = Processus::executer([$caddy, 'version'], 15);
+
+        if ($r['code'] !== 0) {
+            $bilan['tests']['caddy'] = ['ok' => false];
+            $bilan['erreurs'][] = 'caddy.exe ne démarre pas : ' . $this->extrait($r);
+
+            return;
+        }
+
+        $bilan['tests']['caddy'] = ['ok' => true, 'version' => trim(strtok($r['sortie'], "\n") ?: '')];
+    }
+
+    private function testerPhpCgi(string $phpCgi, array &$bilan): void
+    {
+        $v = Processus::executer([$phpCgi, '-v'], 15);
+        if ($v['code'] !== 0) {
+            $bilan['tests']['php_cgi'] = ['ok' => false];
+            $bilan['erreurs'][] = 'php-cgi.exe ne démarre pas : ' . $this->extrait($v);
+
+            return;
+        }
+
+        $premiere = trim(strtok($v['sortie'], "\n") ?: '');
+        if (!preg_match('/^PHP (\d+\.\d+\.\d+)/', $premiere, $m)) {
+            $bilan['tests']['php_cgi'] = ['ok' => false];
+            $bilan['erreurs'][] = "Sortie inattendue de php-cgi.exe : {$premiere}";
+
+            return;
+        }
+
+        $bilan['tests']['php_cgi'] = ['ok' => true, 'version' => $premiere];
+
+        if (version_compare($m[1], self::PHP_MINIMUM, '<')) {
+            $bilan['erreurs'][] = "PHP {$m[1]} est trop ancien : Laravel 12 demande PHP " . self::PHP_MINIMUM . ' ou plus.';
+        }
+        if (!str_contains($premiere, 'cgi')) {
+            $bilan['avertissements'][] = "Ce programme ne semble pas être un php-cgi : {$premiere}";
+        }
+        if (!str_contains($v['sortie'], 'NTS')) {
+            $bilan['avertissements'][] = 'Ce PHP n\'est pas une version « NTS » (Non Thread Safe) : c\'est la version recommandée pour FastCGI.';
+        }
+
+        // Startup errors forcés à l'écran pour CE test seulement (le php.ini de production les met dans le journal).
+        $m2 = Processus::executer([$phpCgi, '-d', 'display_startup_errors=On', '-d', 'display_errors=stderr', '-m'], 15);
+        if (str_contains($m2['erreur'] . $m2['sortie'], 'Unable to load dynamic library')) {
+            $bilan['tests']['extensions'] = ['ok' => false, 'manquantes' => []];
+            $bilan['erreurs'][] = 'Une extension PHP du bundle ne se charge pas : ' . $this->extrait($m2);
+            return;
+        }
+        $modules = [];
+        foreach (preg_split('/\R/', $m2['sortie']) ?: [] as $ligne) {
+            $ligne = strtolower(trim($ligne));
+            if ($ligne !== '' && $ligne[0] !== '[') {
+                $modules[] = $ligne;
+            }
+        }
+        $manquantes = array_values(array_diff(self::EXTENSIONS_REQUISES, $modules));
+        $bilan['tests']['extensions'] = ['ok' => $manquantes === [], 'manquantes' => $manquantes];
+        if ($manquantes !== []) {
+            $bilan['erreurs'][] = 'Extensions PHP manquantes dans php-cgi : ' . implode(', ', $manquantes) . ' (à activer dans le php.ini du bundle).';
+        }
+
+        // Démarrage réel de Laravel : charge vendor/autoload.php (déclenche le contrôle de plateforme de Composer)
+        $autoload = base_path('vendor' . DIRECTORY_SEPARATOR . 'autoload.php');
+        $script   = tempnam(sys_get_temp_dir(), 'cmboot');
+        if ($script === false) {
+            $bilan['avertissements'][] = 'Test de démarrage de Laravel ignoré (fichier temporaire impossible).';
+
+            return;
+        }
+
+        try {
+            file_put_contents($script, '<?php require ' . var_export($autoload, true) . "; echo 'CM_DEMARRAGE_OK';");
+            $b = Processus::executer([$phpCgi, '-q', $script], 30);
+            $ok = str_contains($b['sortie'], 'CM_DEMARRAGE_OK');
+
+            $bilan['tests']['demarrage_laravel'] = ['ok' => $ok];
+            if (!$ok) {
+                $bilan['erreurs'][] = 'Laravel ne démarre pas avec ce php-cgi : ' . $this->extrait($b);
+            }
+        } finally {
+            @unlink($script);
+        }
+    }
+
+        private function optionsPhp(): array
+    {
+        return [
+            '-d', 'upload_max_filesize=' . self::UPLOAD_MAX_FILESIZE,
+            '-d', 'post_max_size=' . self::POST_MAX_SIZE,
+        ];
+    }
+
+    private function commandeWorker(string $phpCgi, int $port): array
+    {
+        return [$phpCgi, ...$this->optionsPhp(), '-b', '127.0.0.1:' . $port];
+    }
+
+    private function verifierLimitesEnvoi(string $phpCgi, array &$bilan): void
+    {
+        $script = tempnam(sys_get_temp_dir(), 'cmlim');
+        if ($script === false) {
+            $bilan['avertissements'][] = 'Test des limites d\'envoi de fichiers ignoré (fichier temporaire impossible).';
+            return;
+        }
+
+        try {
+            file_put_contents($script, '<?php echo ini_get("upload_max_filesize"), "|", ini_get("post_max_size");');
+            $r = Processus::executer([$phpCgi, '-q', ...$this->optionsPhp(), $script], 30);
+
+            $attendu = self::UPLOAD_MAX_FILESIZE . '|' . self::POST_MAX_SIZE;
+            $obtenu  = trim($r['sortie']);
+            $ok      = $obtenu === $attendu;
+
+            $bilan['tests']['limites_envoi'] = ['ok' => $ok, 'valeurs' => $obtenu];
+            if (!$ok) {
+                $bilan['avertissements'][] = "Les limites d'envoi de fichiers ne sont pas appliquées par php-cgi (obtenu « {$obtenu} », attendu « {$attendu} ») : l'envoi de sons de plus de 2 Mo échouera.";
+            }
+        } finally {
+            @unlink($script);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // État (ports.json)
+    // ------------------------------------------------------------------
+
+    private function construireEtat(EtatMoteur $etat, array $http, array $fastcgi, array $interfaces, string $caddy, string $phpCgi, string $racinePublique, string $contenu): array
+    {
+        $workers = [];
+        foreach ($fastcgi as $port) {
+            $workers[] = ['port' => $port, 'commande' => $this->commandeWorker($phpCgi, $port)];
+        }
+
+        $udp  = ParametresResilience::portDecouverteUdp();
+        $urls = [$this->url('127.0.0.1', $http['port'])];
+        foreach ($interfaces as $ip) {
+            $urls[] = $this->url($ip, $http['port']);
+        }
+
+        return [
+            'version'          => EtatMoteur::VERSION,
+            'genere_le'        => gmdate('Y-m-d\TH:i:s\Z'),
+            'http_port'        => $http['port'],
+            'http_origine'     => $http['origine'],
+            'fastcgi_ports'    => $fastcgi,
+            'workers'          => $workers,
+            'env_workers'      => ['PHP_FCGI_MAX_REQUESTS' => self::FCGI_MAX_REQUESTS],
+            'caddy'            => $caddy,
+            'php_cgi'          => $phpCgi,
+            'php_cli'          => $etat->cheminPhpCli(),
+            'caddyfile'        => $etat->fichierCaddyfile(),
+            'caddyfile_sha256' => hash('sha256', $contenu),
+            'racine_publique'  => $racinePublique,
+            'dossier_logs'     => $etat->dossierLogs(),
+            'interfaces'       => $interfaces,
+            'urls'             => $urls,
+            'decouverte'       => [
+                'udp_port'  => $udp,
+                'http_port' => $http['port'],
+                'arguments' => ['artisan', 'cyber:decouverte', '--http-port=' . $http['port'], '--udp-port=' . $udp],
+            ],
+        ];
+    }
+
+    private function sansHorodatage(array $etat): string
+    {
+        unset($etat['genere_le']);
+
+        return (string) json_encode($etat, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    private function url(string $hote, int $port): string
+    {
+        return 'http://' . $hote . ($port === 80 ? '' : ':' . $port);
+    }
+
+    // ------------------------------------------------------------------
+    // Sorties
+    // ------------------------------------------------------------------
+
+    private function terminer(array $bilan): int
+    {
+        $bilan['ok'] = $bilan['erreurs'] === [];
+
+        if ($this->option('json')) {
+            $this->line(json_encode($bilan, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR));
+
+            return $bilan['ok'] ? self::SUCCESS : self::FAILURE;
+        }
+
+        $this->line($bilan['simulation'] ? 'Préparation du moteur — SIMULATION (rien n\'est écrit)' : 'Préparation du moteur');
+
+        foreach (['caddy' => 'Caddy', 'php_cgi' => 'php-cgi'] as $cle => $nom) {
+            if (isset($bilan['tests'][$cle])) {
+                $t = $bilan['tests'][$cle];
+                $this->line(($t['ok'] ? '  ✓ ' : '  ✗ ') . $nom . (isset($t['version']) ? ' : ' . $t['version'] : ''));
+            }
+        }
+        if (isset($bilan['tests']['extensions'])) {
+            $this->line(($bilan['tests']['extensions']['ok'] ? '  ✓ ' : '  ✗ ') . 'Extensions PHP requises');
+        }
+        if (isset($bilan['tests']['demarrage_laravel'])) {
+            $this->line(($bilan['tests']['demarrage_laravel']['ok'] ? '  ✓ ' : '  ✗ ') . 'Démarrage de Laravel avec php-cgi');
+        }
+        if (isset($bilan['tests']['caddyfile'])) {
+            $t = $bilan['tests']['caddyfile'];
+            $this->line(($t['ok'] ? '  ✓ ' : '  ✗ ') . 'Caddyfile validé par Caddy' . (isset($t['profil']) ? " (profil {$t['profil']})" : ''));
+        }
+
+        if ($bilan['etat'] !== null) {
+            $e = $bilan['etat'];
+            $this->newLine();
+            $this->table(['Réglage', 'Valeur'], [
+                ['Port HTTP', $e['http_port'] . ' (' . $e['http_origine'] . ')'],
+                ['Workers FastCGI', count($e['fastcgi_ports']) . ' : ' . implode(', ', $e['fastcgi_ports'])],
+                ['Adresses', implode("\n", $e['urls'])],
+                ['Découverte UDP', (string) $e['decouverte']['udp_port']],
+                ['Caddyfile', $e['caddyfile']],
+                ['État', $this->option('simuler') ? 'non écrit (simulation)' : ($bilan['modifie'] ? 'mis à jour' : 'inchangé')],
+            ]);
+        }
+
+        foreach ($bilan['avertissements'] as $a) {
+            $this->warn("Attention : {$a}");
+        }
+        foreach ($bilan['erreurs'] as $erreur) {
+            $this->error($erreur);
+        }
+
+        return $bilan['ok'] ? self::SUCCESS : self::FAILURE;
+    }
+
+    private function optionEntiere(string $nom, int $min, int $max): ?int
+    {
+        $valeur = $this->option($nom);
+        if ($valeur === null || $valeur === '') {
+            return null;
+        }
+
+        if (!ctype_digit((string) $valeur) || (int) $valeur < $min || (int) $valeur > $max) {
+            throw new RuntimeException("--{$nom} doit être un entier entre {$min} et {$max}.");
+        }
+
+        return (int) $valeur;
+    }
+
+    private function extrait(array $r): string
+    {
+        if ($r['delai_depasse']) {
+            return 'délai dépassé';
+        }
+
+        return mb_substr(trim($r['erreur'] !== '' ? $r['erreur'] : $r['sortie']), 0, 300);
+    }
+}
+--- END OF FILE: cyber-manager\app\Console\Commands\ServeurPreparer.php ---
+
+--- START OF FILE: cyber-manager-server\installer\assembler-bundle.ps1 ---
+# ============================================================================
+#  assembler-bundle.ps1
+#  Fabrication du bundle autonome (Règles 1, 3 et 4).
+#  À lancer normalement via construire-tout.ps1, qui prépare avant lui les
+#  paquets clients (ecran-X.Y.Z.zip, manifest.json, gardien.zip, CyberManagerInstall.exe).
+# ============================================================================
+param(
+    [string]$Version = "3.1.0",
+    [string]$Configuration = "Release",
+    [string]$DossierLaravel = "",
+    [string]$DossierPhp = "",
+    [string]$Prerequis = "",
+    [string]$Sortie = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+$racineServer  = Split-Path -Parent $PSScriptRoot
+$racineParente = Split-Path -Parent $racineServer
+
+# --- Icône de marque (arrêt si la génération échoue) ---
+$scriptIcone = Join-Path $PSScriptRoot "generer-icone.ps1"
+if (Test-Path $scriptIcone) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptIcone
+    if ($LASTEXITCODE -ne 0) { throw "generer-icone.ps1 a échoué (code $LASTEXITCODE)." }
+}
+
+# --- Projet Laravel ---
+if (-not $DossierLaravel) {
+    $candidatsLaravel = @(
+        (Join-Path $racineParente "cyber-manager"),
+        (Join-Path $racineServer "..\cyber-manager"),
+        (Get-Location).Path
+    )
+    foreach ($c in $candidatsLaravel) {
+        if (Test-Path (Join-Path $c "artisan")) {
+            $DossierLaravel = (Resolve-Path $c).Path
+            break
+        }
+    }
+}
+if (-not $DossierLaravel -or -not (Test-Path (Join-Path $DossierLaravel "artisan"))) {
+    throw "Le dossier du projet Laravel est introuvable."
+}
+
+if (-not $Sortie) { $Sortie = Join-Path $racineServer "build\bundle" }
+
+# --- PHP ---
+if (-not $DossierPhp) {
+    $candidatsPhp = @(
+        (Join-Path $DossierLaravel "runtime\php"),
+        (Join-Path $racineServer "runtime\php")
+    )
+    $cmdPhp = Get-Command php.exe -ErrorAction SilentlyContinue
+    if ($cmdPhp) { $candidatsPhp += (Split-Path -Parent $cmdPhp.Source) }
+
+    foreach ($drive in (Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3")) {
+        $candidatsPhp += (Join-Path $drive.DeviceID "\xampp\php")
+        $candidatsPhp += (Join-Path $drive.DeviceID "\php")
+    }
+
+    foreach ($rep in $candidatsPhp) {
+        if ($rep -and (Test-Path (Join-Path $rep "php.exe")) -and (Test-Path (Join-Path $rep "php-cgi.exe"))) {
+            $DossierPhp = (Resolve-Path $rep).Path
+            break
+        }
+    }
+}
+if (-not $DossierPhp -or -not (Test-Path (Join-Path $DossierPhp "php.exe"))) {
+    throw "PHP est introuvable (php.exe et php-cgi.exe requis)."
+}
+
+# --- Caddy ---
+$cheminCaddy = ""
+$candidatsCaddy = @(
+    (Join-Path $DossierLaravel "runtime\caddy\caddy.exe"),
+    (Join-Path $racineServer "runtime\caddy\caddy.exe")
+)
+$cmdCaddy = Get-Command caddy.exe -ErrorAction SilentlyContinue
+if ($cmdCaddy) { $candidatsCaddy += $cmdCaddy.Source }
+foreach ($c in $candidatsCaddy) {
+    if ($c -and (Test-Path $c)) { $cheminCaddy = (Resolve-Path $c).Path; break }
+}
+if (-not $cheminCaddy) { throw "caddy.exe est introuvable." }
+
+Write-Host "Sources détectées dynamiquement :" -ForegroundColor Cyan
+Write-Host "  Laravel : $DossierLaravel"
+Write-Host "  PHP     : $DossierPhp"
+Write-Host "  Caddy   : $cheminCaddy"
+Write-Host "  Cible   : $Sortie`n"
+
+if (Test-Path -LiteralPath $Sortie) { Remove-Item -LiteralPath $Sortie -Recurse -Force }
+New-Item -ItemType Directory -Path $Sortie | Out-Null
+
+function Publier([string]$projet, [string]$destination, [string[]]$extra = @()) {
+    dotnet publish "$racineServer\$projet" -c $Configuration -r win-x64 --self-contained true -o $destination --nologo -v quiet @extra
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish a échoué pour $projet" }
+}
+
+Write-Host "1. Compilation du Service Windows" -ForegroundColor Cyan
+Publier "CyberManager.Server.Host" (Join-Path $Sortie "service") @("-p:DebugType=None")
+
+Write-Host "2. Compilation de la Télécommande" -ForegroundColor Cyan
+Publier "CyberManager.Server.Control" (Join-Path $Sortie "control") @("-p:DebugType=None")
+
+Copy-Item (Join-Path $PSScriptRoot "app.ico") (Join-Path $Sortie "control\app.ico") -Force
+
+Write-Host "3. Outil d'accompagnement (SetupTool)" -ForegroundColor Cyan
+$temp = Join-Path $env:TEMP ("cm-outil-" + [guid]::NewGuid().ToString("N"))
+Publier "CyberManager.Server.Setup" $temp @("-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true", "-p:DebugType=None")
+New-Item -ItemType Directory -Path (Join-Path $Sortie "installer") | Out-Null
+Copy-Item (Join-Path $temp "CyberManagerSetupTool.exe") (Join-Path $Sortie "installer\CyberManagerSetupTool.exe")
+Remove-Item $temp -Recurse -Force
+
+# ----------------------------------------------------------------------------
+Write-Host "4. Copie de l'application Laravel (sans les restes de votre PC de développement)" -ForegroundColor Cyan
+$appSortie = Join-Path $Sortie "app"
+New-Item -ItemType Directory -Path $appSortie | Out-Null
+
+$prive = Join-Path $DossierLaravel "storage\app\private"
+$exclusionsDossiers = @(
+    ".git", "node_modules", "tests",
+    (Join-Path $DossierLaravel "runtime"),   # PHP/Caddy sont ajoutés à part à l'étape 5
+    $prive                                   # paquets clients : ajoutés à part, un par un, à l'étape 4.1
+)
+robocopy $DossierLaravel $appSortie /E /NFL /NDL /NJH /NJS /NP /XD @exclusionsDossiers /XF ".env" "*.sqlite*" "*.log"
+if ($LASTEXITCODE -ge 8) { throw "Copie de l'application échouée (robocopy $LASTEXITCODE)." }
+$global:LASTEXITCODE = 0
+
+# Nettoyage : tout ce qui est propre à VOTRE PC (chemins, sessions, caches) ne doit jamais partir chez un client
+$aVider = @(
+    "bootstrap\cache",
+    "storage\framework\cache",
+    "storage\framework\sessions",
+    "storage\framework\views",
+    "storage\logs"
+)
+foreach ($rel in $aVider) {
+    $d = Join-Path $appSortie $rel
+    if (Test-Path -LiteralPath $d) {
+        Get-ChildItem -LiteralPath $d -Recurse -File -Force |
+            Where-Object { $_.Name -ne ".gitignore" } | Remove-Item -Force
+    }
+}
+$hot = Join-Path $appSortie "public\hot"
+if (Test-Path -LiteralPath $hot) { Remove-Item -LiteralPath $hot -Force }   # sinon le site chercherait le serveur Vite de votre PC
+
+if (-not (Test-Path -LiteralPath (Join-Path $appSortie "public\build\manifest.json"))) {
+    throw "Les fichiers du site (public\build\manifest.json) sont absents. Lancez « npm run build » dans cyber-manager, puis relancez."
+}
+if (Test-Path -LiteralPath (Join-Path $appSortie "vendor\phpunit")) {
+    Write-Host "  ATTENTION : vendor contient les outils de test (phpunit). Pour la production : composer install --no-dev --optimize-autoloader" -ForegroundColor Yellow
+}
+
+# ----------------------------------------------------------------------------
+Write-Host "4.1 Paquets clients (uniquement ceux préparés par construire-tout.ps1)" -ForegroundColor Cyan
+$cibleInstallateur = Join-Path $appSortie "storage\app\private\installateur"
+$ciblePackages     = Join-Path $appSortie "storage\app\private\agent-packages"
+New-Item -ItemType Directory -Path $cibleInstallateur -Force | Out-Null
+New-Item -ItemType Directory -Path $ciblePackages -Force | Out-Null
+
+$srcPackages = Join-Path $prive "agent-packages"
+$srcInstall  = Join-Path $prive "installateur"
+
+# Écran : on n'embarque QUE le paquet que désigne le manifeste, et on vérifie son empreinte.
+$manifestSrc = Join-Path $srcPackages "manifest.json"
+if (-not (Test-Path -LiteralPath $manifestSrc)) { throw "manifest.json absent de $srcPackages : lancez construire-tout.ps1 (et non ce script seul)." }
+$m = Get-Content -LiteralPath $manifestSrc -Raw | ConvertFrom-Json
+$zipSrc = Join-Path $srcPackages $m.fichier
+if (-not (Test-Path -LiteralPath $zipSrc)) { throw "Le manifeste désigne $($m.fichier), mais ce fichier est absent." }
+$empreinte = (Get-FileHash -LiteralPath $zipSrc -Algorithm SHA256).Hash.ToLower()
+if ($empreinte -ne ([string]$m.sha256).ToLower()) { throw "$($m.fichier) ne correspond pas à l'empreinte du manifeste (ancien paquet ?). Relancez construire-tout.ps1." }
+Copy-Item -LiteralPath $zipSrc -Destination $ciblePackages -Force
+Copy-Item -LiteralPath $manifestSrc -Destination $ciblePackages -Force
+Write-Host "  [+] $($m.fichier) (version $($m.version)) inclus, empreinte vérifiée" -ForegroundColor Green
+
+# Installateur de poste : fichiers obligatoires, rien n'est recompilé ici.
+foreach ($f in @("CyberManagerInstall.exe", "gardien.zip", "webview2.exe")) {
+    $src = Join-Path $srcInstall $f
+    if (-not (Test-Path -LiteralPath $src)) { throw "$f absent de $srcInstall : lancez construire-tout.ps1 (webview2.exe se dépose à la main, une seule fois)." }
+    Copy-Item -LiteralPath $src -Destination $cibleInstallateur -Force
+    Write-Host "  [+] $f inclus" -ForegroundColor Green
+}
+
+# ----------------------------------------------------------------------------
+Write-Host "5. Intégration du moteur autonome (PHP & Caddy)" -ForegroundColor Cyan
+$modeleIni = Join-Path $PSScriptRoot "php.ini.modele"
+if (-not (Test-Path -LiteralPath $modeleIni)) { throw "php.ini.modele introuvable dans $PSScriptRoot." }
+
+# Les extensions embarquées sont celles du modèle (source unique)
+$extensions = @(Get-Content -LiteralPath $modeleIni | ForEach-Object {
+    if ($_ -match '^\s*extension\s*=\s*([A-Za-z0-9_]+)\s*$') { $Matches[1] }
+})
+if ($extensions.Count -eq 0) { throw "Aucune ligne extension=... dans php.ini.modele." }
+
+$phpSortie = Join-Path $Sortie "runtime\php"
+New-Item -ItemType Directory -Path $phpSortie -Force | Out-Null
+
+# JAMAIS le php.ini de la machine de build, ni ses extensions, ni ses dossiers de développement.
+robocopy $DossierPhp $phpSortie /E /NFL /NDL /NJH /NJS /NP /XF "*.log" "php.ini" "php.ini-*" "*.bak" /XD "ext" "dev" "pear" "extras" "logs" "tmp" "sessions"
+if ($LASTEXITCODE -ge 8) { throw "Copie de PHP échouée (robocopy $LASTEXITCODE)." }
+$global:LASTEXITCODE = 0
+
+$extSortie = Join-Path $phpSortie "ext"
+New-Item -ItemType Directory -Path $extSortie -Force | Out-Null
+foreach ($e in $extensions) {
+    $dll = Join-Path $DossierPhp "ext\php_$e.dll"
+    if (-not (Test-Path -LiteralPath $dll)) { throw "Extension « $e » demandée par php.ini.modele, mais php_$e.dll est absente de $DossierPhp\ext." }
+    Copy-Item -LiteralPath $dll -Destination $extSortie -Force
+}
+Write-Host "  [+] Extensions embarquées : $($extensions -join ', ')" -ForegroundColor Green
+
+# Certificats HTTPS : déposez installer\cacert.pem (https://curl.se/ca/cacert.pem) une seule fois
+$candidatsCa = @(
+    (Join-Path $PSScriptRoot "cacert.pem"),
+    (Join-Path $DossierPhp "extras\ssl\cacert.pem"),
+    (Join-Path (Split-Path -Parent $DossierPhp) "apache\bin\curl-ca-bundle.crt")
+)
+$ca = $candidatsCa | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $ca) { throw "Aucun bundle de certificats trouvé. Déposez cacert.pem dans $PSScriptRoot (téléchargement unique depuis https://curl.se/ca/cacert.pem)." }
+$sslSortie = Join-Path $phpSortie "ssl"
+New-Item -ItemType Directory -Path $sslSortie -Force | Out-Null
+Copy-Item -LiteralPath $ca -Destination (Join-Path $sslSortie "cacert.pem") -Force
+Write-Host "  [+] Certificats HTTPS inclus" -ForegroundColor Green
+
+# (bloc « Visual C++ app-local » inchangé)
+# (le bloc « Limites d'envoi ... php.ini » est SUPPRIMÉ : aucun php.ini n'est livré dans le bundle,
+#  il est généré sur le PC du client)
+
+# Visual C++ en « app-local » : PC neuf sans prérequis (Règle 3)
+foreach ($dll in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+    $dest = Join-Path $phpSortie $dll
+    if (Test-Path -LiteralPath $dest) { continue }
+    $src = @((Join-Path $DossierPhp $dll), (Join-Path $env:SystemRoot "System32\$dll")) |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $src) { throw "$dll est introuvable : le serveur ne démarrerait pas sur un PC neuf." }
+    Copy-Item -LiteralPath $src -Destination $dest -Force
+    Write-Host "  [+] $dll ajouté à runtime\php" -ForegroundColor Green
+}
+
+# Limites d'envoi de fichiers (sons d'alarme jusqu'à 10 Mo) : écrites dans la COPIE du bundle uniquement.
+# Les « -d » de serveur:preparer restent prioritaires ; ceci garde le php.ini cohérent.
+$iniBundle = Join-Path $phpSortie "php.ini"
+if (Test-Path -LiteralPath $iniBundle) {
+    $marqueur = "; --- Cyber Manager : limites d envoi de fichiers ---"
+    if (-not ([System.IO.File]::ReadAllText($iniBundle) -like "*$marqueur*")) {
+        $bloc = "`r`n$marqueur`r`nupload_max_filesize = 12M`r`npost_max_size = 14M`r`n"
+        [System.IO.File]::AppendAllText($iniBundle, $bloc, [System.Text.Encoding]::ASCII)
+    }
+    Write-Host "  [+] Limites d'envoi (12M / 14M) ajoutées au php.ini du bundle" -ForegroundColor Green
+}
+else {
+    Write-Host "  ATTENTION : aucun php.ini dans runtime\php. Les limites d'envoi sont imposées par serveur:preparer (-d)." -ForegroundColor Yellow
+}
+
+$caddySortie = Join-Path $Sortie "runtime\caddy"
+New-Item -ItemType Directory -Path $caddySortie -Force | Out-Null
+Copy-Item $cheminCaddy (Join-Path $caddySortie "caddy.exe")
+
+Write-Host "6. Marquage de la version" -ForegroundColor Cyan
+[System.IO.File]::WriteAllText((Join-Path $Sortie "VERSION"), $Version, (New-Object System.Text.UTF8Encoding $false))
+
+# ----------------------------------------------------------------------------
+Write-Host "7. Contrôle final du bundle" -ForegroundColor Cyan
+$indispensables = @(
+    "control\CyberManagerServer.exe",
+    "control\app.ico",
+    "installer\CyberManagerSetupTool.exe",
+    "runtime\php\php-cgi.exe",
+    "runtime\php\php.exe",
+    "runtime\caddy\caddy.exe",
+    "app\artisan",
+    "app\vendor\autoload.php",
+    "app\public\index.php",
+    "runtime\php\vcruntime140.dll",
+    "runtime\php\msvcp140.dll",
+    "VERSION"
+)
+foreach ($rel in $indispensables) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Sortie $rel))) { throw "Fichier indispensable absent du bundle : $rel" }
+}
+
+if (@(Get-ChildItem -LiteralPath (Join-Path $Sortie "service") -Filter *.exe -File).Count -eq 0) { throw "Aucun .exe dans service\ du bundle." }
+
+$taille = [math]::Round(((Get-ChildItem $Sortie -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB, 1)
+
+Write-Host "7b. Test d'autonomie de PHP (sans XAMPP, sans PATH, depuis un dossier quelconque)" -ForegroundColor Cyan
+
+# (a) le modèle ne doit contenir aucune lettre de lecteur hors commentaires
+$fautifs = Get-Content -LiteralPath $modeleIni | Where-Object { $_ -notmatch '^\s*;' -and $_ -match '[A-Za-z]:[\\/]' }
+if ($fautifs) { throw "php.ini.modele contient des chemins absolus : $($fautifs -join ' | ')" }
+
+# (b) rendu identique à GenerateurPhpIni.cs, dans un dossier temporaire
+$tmpRun = Join-Path $env:TEMP ("cm-phpini-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $tmpRun | Out-Null
+$ancienPath = $env:Path; $ancienRc = $env:PHPRC; $ancienScan = $env:PHP_INI_SCAN_DIR
+Push-Location $tmpRun
+try {
+    $caFinal = Join-Path $phpSortie "ssl\cacert.pem"
+    $ini = [System.IO.File]::ReadAllText($modeleIni).
+        Replace("{{EXT_DIR}}", (Join-Path $phpSortie "ext")).
+        Replace("{{TEMP_DIR}}", $tmpRun).Replace("{{LOGS_DIR}}", $tmpRun).Replace("{{SESSIONS_DIR}}", $tmpRun).
+        Replace("{{CA_LIGNES}}", "curl.cainfo=`"$caFinal`"`r`nopenssl.cafile=`"$caFinal`"")
+    [System.IO.File]::WriteAllText((Join-Path $tmpRun "php.ini"), $ini, (New-Object System.Text.UTF8Encoding $false))
+
+    # PATH réduit au bundle : une DLL qui ne serait trouvée que dans XAMPP ferait échouer le test
+    $env:Path = "$phpSortie;$env:SystemRoot\System32;$env:SystemRoot"
+    $env:PHPRC = $tmpRun
+    $env:PHP_INI_SCAN_DIR = ""
+
+    $modules = @()
+    foreach ($exe in @((Join-Path $phpSortie "php.exe"), (Join-Path $phpSortie "php-cgi.exe"))) {
+        $m = (& $exe -d display_startup_errors=On -d display_errors=1 -m 2>&1 | Out-String)
+        if ($m -match "Warning|Unable to load|Fatal") { throw "$exe émet des erreurs au démarrage :`n$m" }
+        $charges = $m -split "\r?\n" | ForEach-Object { $_.Trim().ToLower() }
+        foreach ($e in $extensions) {
+            if ($charges -notcontains $e.ToLower()) { throw "Extension « $e » non chargée par $exe." }
+        }
+        $modules = $charges
+    }
+
+    # (c) extensions exigées par les paquets Composer (hors dev)
+    $lock = Join-Path $DossierLaravel "composer.lock"
+    if (Test-Path -LiteralPath $lock) {
+        $j = Get-Content -LiteralPath $lock -Raw | ConvertFrom-Json
+        $requises = @()
+        foreach ($p in $j.packages) {
+            if ($p.require) {
+                foreach ($n in $p.require.PSObject.Properties.Name) {
+                    if ($n -like "ext-*") { $requises += $n.Substring(4).ToLower() }
+                }
+            }
+        }
+        $manquantes = $requises | Sort-Object -Unique | Where-Object { $modules -notcontains $_ }
+        if ($manquantes) { throw "Extensions exigées par composer.lock mais absentes du bundle : $($manquantes -join ', '). Ajoutez-les dans php.ini.modele." }
+    }
+}
+finally {
+    Pop-Location
+    $env:Path = $ancienPath; $env:PHPRC = $ancienRc; $env:PHP_INI_SCAN_DIR = $ancienScan
+    Remove-Item -LiteralPath $tmpRun -Recurse -Force -ErrorAction SilentlyContinue
+}
+Write-Host "  [+] PHP du bundle autonome" -ForegroundColor Green
+
+Write-Host "`nBundle assemblé avec succès : $Sortie ($taille Mo, version $Version)" -ForegroundColor Green
+exit 0
+--- END OF FILE: cyber-manager-server\installer\assembler-bundle.ps1 ---
+

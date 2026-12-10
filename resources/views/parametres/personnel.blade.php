@@ -27,6 +27,7 @@
         'email_verified'        => $u->email_verified_at !== null,
         'verification_code'     => $u->verification_code,
         'locked_until'          => $u->locked_until ? true : false,
+        'statut_compte'         => $u->statut_compte ?: 'actif',
     ])->values();
 @endphp
 
@@ -342,6 +343,13 @@ function pagePersonnel(init) {
                                 <template x-if="u.id === moi">
                                     <p class="mt-1 text-xs text-slate-500">Vous ne pouvez pas changer votre propre rôle.</p>
                                 </template>
+                            </div>
+                            <div>
+                                <label class="{{ $label }}">Statut du compte</label>
+                                <select name="statut_compte" :disabled="u.id === moi" class="{{ $champ }} disabled:bg-slate-100 disabled:text-slate-500">
+                                    <option value="actif" :selected="u.statut_compte === 'actif'">Actif</option>
+                                    <option value="suspendu" :selected="u.statut_compte === 'suspendu'">Suspendu (ne peut plus se connecter)</option>
+                                </select>
                             </div>
                             <div>
                                 <label class="{{ $label }}">Nouveau mot de passe <span class="font-normal text-slate-400">(vide = inchangé)</span></label>

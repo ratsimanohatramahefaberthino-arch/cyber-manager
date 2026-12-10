@@ -101,6 +101,37 @@
         </div>
     </x-portail.carte>
 
+    {{-- ÉTAT RÉEL DE LA DERNIÈRE DIFFUSION AU ROUTEUR --}}
+    <section class="rounded-2xl border p-4 text-xs {{ $sync['jamais'] ? 'border-slate-200 bg-white' : ($sync['ok'] ? 'border-emerald-200 bg-emerald-50/60' : 'border-rose-200 bg-rose-50') }} dark:bg-slate-900">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="font-bold text-sm text-slate-900 dark:text-white">Dernière diffusion au routeur</p>
+            @if ($sync['jamais'])
+                <span class="text-slate-500">Jamais effectuée</span>
+            @else
+                <span class="font-semibold {{ $sync['ok'] ? 'text-emerald-700' : 'text-rose-700' }}">
+                    {{ $sync['ok'] ? '✔ Réussie' : '✖ Échouée' }} · {{ $sync['il_y_a'] }}
+                </span>
+            @endif
+        </div>
+
+        @unless ($sync['jamais'])
+            <p class="mt-1 text-slate-700 dark:text-slate-300">{{ $sync['message'] }}</p>
+
+            @if (!empty($sync['etapes']))
+                <ul class="mt-2 space-y-1">
+                    @foreach ($sync['etapes'] as $e)
+                        <li class="flex gap-2">
+                            <span class="{{ $e['ok'] ? 'text-emerald-600' : (!empty($e['critique']) ? 'text-rose-600' : 'text-amber-600') }}">
+                                {{ $e['ok'] ? '✔' : (!empty($e['critique']) ? '✖' : '⚠') }}
+                            </span>
+                            <span><strong>{{ $e['nom'] }}</strong> — <span class="text-slate-600 dark:text-slate-400">{{ $e['detail'] }}</span></span>
+                        </li>
+                    @endforeach
+                </ul>
+            @endif
+        @endunless
+    </section>
+
     {{-- CARTE 2 : NOM D'ACCÈS DU CYBER --}}
     <x-portail.carte titre="Nom d'accès local du Cybercafé" aide="Nom mémorisable sans chiffre utilisé par le personnel pour ouvrir l'interface et par les téléphones pour le Wi-Fi." icone="globe">
         <div class="space-y-4">

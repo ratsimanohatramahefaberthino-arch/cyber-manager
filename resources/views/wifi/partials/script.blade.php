@@ -134,6 +134,9 @@
 
                 this._surVisibilite = () => { if (!document.hidden) this.rafraichir(); };
                 document.addEventListener('visibilitychange', this._surVisibilite);
+
+                window.cmRevisionGere = true;
+                window.addEventListener('cm-revision', () => this.rafraichir());
             },
 
             destroy() {

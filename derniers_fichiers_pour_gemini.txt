@@ -1,0 +1,684 @@
+==========================================================================================
+DOSSIER CIBLÉ POUR GOOGLE AI STUDIO (GEMINI)
+Fichiers manquants pour certifier P2 (Lenteur) et P5 (ZIP)
+==========================================================================================
+Date : 10/12/2026 19:11:44
+
+
+##########################################################################################
+# 1. APPLICATION WEB LARAVEL
+##########################################################################################
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/Moteur/GenerateurCaddyfile.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services\Moteur;
+
+use InvalidArgumentException;
+use RuntimeException;
+
+/**
+ * Génération, validation (par caddy.exe lui-même) et écriture atomique du Caddyfile.
+ * Aucune adresse IP de carte réseau n'est écrite : « :PORT » écoute sur toutes les cartes (mono ou multi-cartes).
+ */
+class GenerateurCaddyfile
+{
+    /**
+     * @param int[] $portsFastcgi
+     * @param bool  $robuste      vrai : réessais et mise à l'écart d'un worker en panne ; faux : profil minimal
+     */
+    public function generer(int $portHttp, array $portsFastcgi, string $racinePublique, ?string $fichierLog = null, bool $robuste = true): string
+    {
+        $this->verifierPort($portHttp, 'HTTP');
+
+        $portsFastcgi = array_values(array_unique(array_map('intval', $portsFastcgi)));
+        if ($portsFastcgi === []) {
+            throw new InvalidArgumentException('Au moins un port FastCGI est nécessaire.');
+        }
+        foreach ($portsFastcgi as $port) {
+            $this->verifierPort($port, 'FastCGI');
+            if ($port === $portHttp) {
+                throw new InvalidArgumentException("Le port FastCGI {$port} ne peut pas être celui du serveur HTTP.");
+            }
+        }
+
+        $racine    = $this->chemin($racinePublique);
+        $log       = $fichierLog !== null ? $this->chemin($fichierLog) : null;
+        $upstreams = implode(' ', array_map(fn (int $p) => "127.0.0.1:{$p}", $portsFastcgi));
+
+        $l   = [];
+        $l[] = '# Fichier genere automatiquement par « php artisan serveur:preparer ».';
+        $l[] = '# Ne pas modifier a la main : il est recree a chaque preparation du moteur.';
+        $l[] = '{';
+        $l[] = "\tadmin off";
+        $l[] = "\tauto_https off";
+        if ($log !== null) {
+            $l[] = "\tlog {";
+            $l[] = "\t\toutput file \"{$log}\" {";
+            $l[] = "\t\t\troll_size 5MiB";
+            $l[] = "\t\t\troll_keep 3";
+            $l[] = "\t\t}";
+            $l[] = "\t\tlevel WARN";
+            $l[] = "\t}";
+        }
+        $l[] = '}';
+        $l[] = '';
+        $l[] = ":{$portHttp} {";
+        $l[] = "\troot * \"{$racine}\"";
+        $l[] = "\tencode gzip";
+        $l[] = "\tphp_fastcgi {$upstreams} {";
+        $l[] = "\t\tlb_policy least_conn";
+        if ($robuste) {
+            $l[] = "\t\tlb_try_duration 3s";
+            $l[] = "\t\tlb_try_interval 250ms";
+            $l[] = "\t\tfail_duration 15s";
+            $l[] = "\t\tmax_fails 1";
+        }
+        $l[] = "\t}";
+        $l[] = "\tfile_server";
+        $l[] = '}';
+
+        return implode("\n", $l) . "\n";
+    }
+
+    /** Demande à Caddy lui-même si la configuration est valide (rien n'est démarré ni écrit à l'emplacement final). */
+    public function valider(string $contenu, string $caddyExe): array
+    {
+        $temporaire = tempnam(sys_get_temp_dir(), 'cmcf');
+        if ($temporaire === false) {
+            return ['valide' => false, 'message' => 'Impossible de créer un fichier temporaire.'];
+        }
+
+        try {
+            file_put_contents($temporaire, $contenu);
+
+            $r = Processus::executer([$caddyExe, 'validate', '--config', $temporaire, '--adapter', 'caddyfile'], 30);
+
+            if ($r['delai_depasse']) {
+                return ['valide' => false, 'message' => 'Caddy n\'a pas répondu dans le délai imparti.'];
+            }
+            if ($r['code'] === 0) {
+                return ['valide' => true, 'message' => 'Configuration valide.'];
+            }
+
+            $message = trim($r['erreur'] !== '' ? $r['erreur'] : $r['sortie']);
+
+            return ['valide' => false, 'message' => mb_substr($message, 0, 800)];
+        } finally {
+            @unlink($temporaire);
+        }
+    }
+
+    /**
+     * Écriture atomique : fichier temporaire puis remplacement, avec copie de l'ancienne version en .bak.
+     * Si le contenu est identique, rien n'est touché.
+     *
+     * @return array{modifie:bool, sauvegarde:?string}
+     */
+    public function installer(string $contenu, string $destination): array
+    {
+        $dossier = dirname($destination);
+        if (!is_dir($dossier) && !@mkdir($dossier, 0775, true) && !is_dir($dossier)) {
+            throw new RuntimeException("Impossible de créer le dossier : {$dossier}");
+        }
+
+        $actuel = is_file($destination) ? @file_get_contents($destination) : null;
+        if ($actuel === $contenu) {
+            return ['modifie' => false, 'sauvegarde' => null];
+        }
+
+        $sauvegarde = null;
+        if (is_string($actuel)) {
+            $sauvegarde = $destination . '.bak';
+            if (!@copy($destination, $sauvegarde)) {
+                $sauvegarde = null;
+            }
+        }
+
+        $temporaire = $destination . '.tmp.' . getmypid() . '.' . bin2hex(random_bytes(3));
+        if (file_put_contents($temporaire, $contenu, LOCK_EX) === false) {
+            throw new RuntimeException("Impossible d'écrire : {$temporaire}");
+        }
+
+        if (!EtatMoteur::renommerAvecReprise($temporaire, $destination)) {
+            @unlink($temporaire);
+            throw new RuntimeException("Impossible de remplacer : {$destination}");
+        }
+
+        return ['modifie' => true, 'sauvegarde' => $sauvegarde];
+    }
+
+    private function verifierPort(int $port, string $nom): void
+    {
+        if ($port < 1 || $port > 65535) {
+            throw new InvalidArgumentException("Port {$nom} invalide : {$port}.");
+        }
+    }
+
+    /** Chemin sûr pour un Caddyfile : barres obliques, et refus de ce qui casserait la syntaxe. */
+    private function chemin(string $chemin): string
+    {
+        if ($chemin === '' || preg_match('/["\r\n{}]/', $chemin)) {
+            throw new InvalidArgumentException("Chemin refusé dans le Caddyfile : {$chemin}");
+        }
+
+        return str_replace('\\', '/', $chemin);
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/Moteur/ChoixPorts.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services\Moteur;
+
+use App\Services\ReseauService;
+use InvalidArgumentException;
+use RuntimeException;
+
+/**
+ * Choix des ports du moteur, par TEST RÉEL (jamais de supposition).
+ *
+ * Un port est « libre » si :
+ *   1. personne n'y répond (tentative de connexion sur 127.0.0.1 et sur les adresses de ce PC) ;
+ *   2. on peut réellement y écouter.
+ * La deuxième vérification seule ne suffit pas sous Windows : l'écoute peut réussir sur un port déjà pris
+ * par un autre programme qui partage l'adresse.
+ */
+class ChoixPorts
+{
+    public const WORKERS_MIN = 2;
+    public const WORKERS_MAX = 8;
+
+    private const DELAI_SONDE_SECONDES = 0.3;
+    private const ESSAIS_PAR_PORT      = 20;
+
+    /** @param string[]|null $hotesSonde adresses à sonder pour un port HTTP (défaut : 127.0.0.1 + adresses de ce PC) */
+    public function __construct(private ?array $hotesSonde = null)
+    {
+    }
+
+    public function estLibre(int $port, string $hote = '0.0.0.0'): bool
+    {
+        if ($port < 1 || $port > 65535) {
+            return false;
+        }
+
+        foreach ($this->hotesAProber($hote) as $adresse) {
+            $client = @stream_socket_client("tcp://{$adresse}:{$port}", $errno, $errstr, self::DELAI_SONDE_SECONDES);
+            if ($client !== false) {
+                fclose($client);
+
+                return false;   // quelqu'un répond déjà
+            }
+        }
+
+        $serveur = @stream_socket_server("tcp://{$hote}:{$port}", $errno, $errstr);
+        if ($serveur === false) {
+            return false;
+        }
+        fclose($serveur);
+
+        return true;
+    }
+
+    /**
+     * Port HTTP : demandé (strict) sinon préféré, précédent, repli, puis un port choisi par le système.
+     *
+     * @param int[] $repli
+     * @return array{port:int, origine:string} origine : demande, prefere, precedent, repli ou systeme
+     */
+    public function choisirHttp(int $prefere, array $repli = [], ?int $precedent = null, ?int $impose = null): array
+    {
+        if ($impose !== null) {
+            if (!$this->estLibre($impose)) {
+                throw new RuntimeException("Le port HTTP {$impose} demandé est déjà occupé par un autre programme.");
+            }
+
+            return ['port' => $impose, 'origine' => 'demande'];
+        }
+
+        $candidats = [];
+        $ajouter = function (int $port, string $origine) use (&$candidats): void {
+            if ($port >= 1 && $port <= 65535 && !isset($candidats[$port])) {
+                $candidats[$port] = $origine;
+            }
+        };
+
+        $ajouter($prefere, 'prefere');
+        if ($precedent !== null) {
+            $ajouter($precedent, 'precedent');
+        }
+        foreach ($repli as $port) {
+            $ajouter((int) $port, 'repli');
+        }
+
+        foreach ($candidats as $port => $origine) {
+            if ($this->estLibre($port)) {
+                return ['port' => $port, 'origine' => $origine];
+            }
+        }
+
+        [$socket, $port] = $this->reserverPortSysteme('0.0.0.0');
+        fclose($socket);
+
+        return ['port' => $port, 'origine' => 'systeme'];
+    }
+
+    /**
+     * N ports FastCGI libres sur 127.0.0.1, distincts entre eux et de ceux à exclure.
+     * Les ports de la préparation précédente sont réutilisés s'ils sont encore libres.
+     *
+     * @param int[] $exclus
+     * @param int[] $precedents
+     * @return int[] triés par ordre croissant
+     */
+    public function choisirFastcgi(int $n, array $exclus = [], array $precedents = []): array
+    {
+        if ($n < 1) {
+            throw new InvalidArgumentException('Il faut au moins un port FastCGI.');
+        }
+
+        $exclus  = array_map('intval', $exclus);
+        $retenus = [];
+
+        foreach ($precedents as $port) {
+            $port = (int) $port;
+            if (count($retenus) >= $n) {
+                break;
+            }
+            if (in_array($port, $exclus, true) || in_array($port, $retenus, true)) {
+                continue;
+            }
+            if ($this->estLibre($port, '127.0.0.1')) {
+                $retenus[] = $port;
+            }
+        }
+
+        // Les sockets restent ouverts pendant le choix : le système ne peut pas nous donner deux fois le même port.
+        $reservations = [];
+        try {
+            $essais = 0;
+            while (count($retenus) < $n) {
+                if (++$essais > $n * self::ESSAIS_PAR_PORT) {
+                    throw new RuntimeException('Impossible de trouver assez de ports libres pour FastCGI.');
+                }
+
+                [$socket, $port] = $this->reserverPortSysteme('127.0.0.1');
+                $reservations[] = $socket;
+
+                if (in_array($port, $exclus, true) || in_array($port, $retenus, true)) {
+                    continue;
+                }
+                $retenus[] = $port;
+            }
+        } finally {
+            foreach ($reservations as $socket) {
+                fclose($socket);
+            }
+        }
+
+        sort($retenus);
+
+        return $retenus;
+    }
+
+    /** Nombre de processus php-cgi : cœurs du PC en mode automatique, sinon valeur choisie, toujours entre 2 et 8. */
+    public function nombreWorkers(bool $auto, int $manuel, ?int $coeurs = null): int
+    {
+        $n = $auto ? ($coeurs ?? self::coeursCpu()) : $manuel;
+
+        return max(self::WORKERS_MIN, min(self::WORKERS_MAX, $n));
+    }
+
+    public static function coeursCpu(): int
+    {
+        $n = (int) (getenv('NUMBER_OF_PROCESSORS') ?: 0);
+        if ($n > 0) {
+            return $n;
+        }
+
+        if (is_readable('/proc/cpuinfo')) {
+            $n = (int) preg_match_all('/^processor\s*:/m', (string) @file_get_contents('/proc/cpuinfo'));
+            if ($n > 0) {
+                return $n;
+            }
+        }
+
+        return self::WORKERS_MIN;
+    }
+
+    /** @return array{0:resource, 1:int} socket ouvert (à fermer par l'appelant) et son port */
+    private function reserverPortSysteme(string $hote): array
+    {
+        $socket = @stream_socket_server("tcp://{$hote}:0", $errno, $errstr);
+        if ($socket === false) {
+            throw new RuntimeException("Impossible d'ouvrir un port sur {$hote} : {$errstr}");
+        }
+
+        $nom  = (string) stream_socket_get_name($socket, false);
+        $port = (int) substr($nom, (int) strrpos($nom, ':') + 1);
+
+        return [$socket, $port];
+    }
+
+    /** @return string[] */
+    private function hotesAProber(string $hote): array
+    {
+        if ($hote !== '0.0.0.0') {
+            return [$hote];
+        }
+
+        $hotes = $this->hotesSonde ?? ReseauService::toutes();
+
+        return array_values(array_unique(array_merge(['127.0.0.1'], $hotes)));
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : config/database.php
+------------------------------------------------------------------------------------------
+<?php
+
+use Illuminate\Support\Str;
+use Pdo\Mysql;
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Connexion par défaut
+    |--------------------------------------------------------------------------
+    | Production : sqlite (aucun service, aucun port). Développement : surcharge via .env.
+    */
+
+    'default' => env('DB_CONNECTION', 'sqlite'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Connexions
+    |--------------------------------------------------------------------------
+    */
+
+    'connections' => [
+
+        /*
+         * SQLite de production (cybercafé : coupures de courant brutales).
+         *
+         *  - journal_mode WAL      : les lecteurs ne bloquent plus l'écrivain, reprise propre après coupure.
+         *  - synchronous FULL      : durabilité maximale (on préfère la sécurité des données à la vitesse).
+         *  - busy_timeout          : attendre un verrou (ms) au lieu d'échouer immédiatement.
+         *  - transaction_mode      : IMMEDIATE sérialise les écrivains. SQLite ignore lockForUpdate() :
+         *                            c'est ce mode qui protège les « lecture puis écriture » de
+         *                            PosteSessionService (expiration, clôture, déduction de coupure).
+         *  - foreign_keys          : activé (ATTENTION : les FK ajoutées via Schema::table() ne sont pas
+         *                            créées par SQLite, voir l'audit de l'étape 1.0).
+         *
+         * Chemin de la base : DB_SQLITE_DATABASE si défini (tests), sinon DB_DATABASE (production,
+         * ex. C:\ProgramData\CyberManager\data\cyber.sqlite), sinon database/database.sqlite.
+         */
+        'sqlite' => [
+            'driver' => 'sqlite',
+            'url' => env('DB_URL'),
+            'database' => env('DB_SQLITE_DATABASE', env('DB_DATABASE', database_path('database.sqlite'))),
+            'prefix' => '',
+            'foreign_key_constraints' => env('DB_FOREIGN_KEYS', true),
+            'busy_timeout' => (int) env('DB_BUSY_TIMEOUT', 8000),
+            'journal_mode' => env('DB_JOURNAL_MODE', 'WAL'),
+            'synchronous' => env('DB_SYNCHRONOUS', 'FULL'),
+            'transaction_mode' => env('DB_TRANSACTION_MODE', 'IMMEDIATE'),
+        ],
+
+        'mysql' => [
+            'driver' => 'mysql',
+            'url' => env('DB_URL'),
+            'host' => env('DB_HOST', '127.0.0.1'),
+            'port' => env('DB_PORT', '3306'),
+            'database' => env('DB_DATABASE', 'laravel'),
+            'username' => env('DB_USERNAME', 'root'),
+            'password' => env('DB_PASSWORD', ''),
+            'unix_socket' => env('DB_SOCKET', ''),
+            'charset' => env('DB_CHARSET', 'utf8mb4'),
+            'collation' => env('DB_COLLATION', 'utf8mb4_unicode_ci'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+            'options' => extension_loaded('pdo_mysql') ? array_filter([
+                (PHP_VERSION_ID >= 80500 ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_ATTR_SSL_CA'),
+            ]) : [],
+        ],
+
+        'mariadb' => [
+            'driver' => 'mariadb',
+            'url' => env('DB_URL'),
+            'host' => env('DB_HOST', '127.0.0.1'),
+            'port' => env('DB_PORT', '3306'),
+            'database' => env('DB_DATABASE', 'laravel'),
+            'username' => env('DB_USERNAME', 'root'),
+            'password' => env('DB_PASSWORD', ''),
+            'unix_socket' => env('DB_SOCKET', ''),
+            'charset' => env('DB_CHARSET', 'utf8mb4'),
+            'collation' => env('DB_COLLATION', 'utf8mb4_unicode_ci'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+            'options' => extension_loaded('pdo_mysql') ? array_filter([
+                (PHP_VERSION_ID >= 80500 ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_ATTR_SSL_CA'),
+            ]) : [],
+        ],
+
+        'pgsql' => [
+            'driver' => 'pgsql',
+            'url' => env('DB_URL'),
+            'host' => env('DB_HOST', '127.0.0.1'),
+            'port' => env('DB_PORT', '5432'),
+            'database' => env('DB_DATABASE', 'laravel'),
+            'username' => env('DB_USERNAME', 'root'),
+            'password' => env('DB_PASSWORD', ''),
+            'charset' => env('DB_CHARSET', 'utf8'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'sslmode' => env('DB_SSLMODE', 'prefer'),
+        ],
+
+        'sqlsrv' => [
+            'driver' => 'sqlsrv',
+            'url' => env('DB_URL'),
+            'host' => env('DB_HOST', 'localhost'),
+            'port' => env('DB_PORT', '1433'),
+            'database' => env('DB_DATABASE', 'laravel'),
+            'username' => env('DB_USERNAME', 'root'),
+            'password' => env('DB_PASSWORD', ''),
+            'charset' => env('DB_CHARSET', 'utf8'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            // 'encrypt' => env('DB_ENCRYPT', 'yes'),
+            // 'trust_server_certificate' => env('DB_TRUST_SERVER_CERTIFICATE', 'false'),
+        ],
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Table des migrations
+    |--------------------------------------------------------------------------
+    */
+
+    'migrations' => [
+        'table' => 'migrations',
+        'update_date_on_publish' => true,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Redis (non utilisé par Cyber Manager, conservé pour compatibilité)
+    |--------------------------------------------------------------------------
+    */
+
+    'redis' => [
+
+        'client' => env('REDIS_CLIENT', 'phpredis'),
+
+        'options' => [
+            'cluster' => env('REDIS_CLUSTER', 'redis'),
+            'prefix' => env('REDIS_PREFIX', Str::slug((string) env('APP_NAME', 'laravel')).'-database-'),
+            'persistent' => env('REDIS_PERSISTENT', false),
+        ],
+
+        'default' => [
+            'url' => env('REDIS_URL'),
+            'host' => env('REDIS_HOST', '127.0.0.1'),
+            'username' => env('REDIS_USERNAME'),
+            'password' => env('REDIS_PASSWORD'),
+            'port' => env('REDIS_PORT', '6379'),
+            'database' => env('REDIS_DB', '0'),
+            'max_retries' => env('REDIS_MAX_RETRIES', 3),
+            'backoff_algorithm' => env('REDIS_BACKOFF_ALGORITHM', 'decorrelated_jitter'),
+            'backoff_base' => env('REDIS_BACKOFF_BASE', 100),
+            'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
+        ],
+
+        'cache' => [
+            'url' => env('REDIS_URL'),
+            'host' => env('REDIS_HOST', '127.0.0.1'),
+            'username' => env('REDIS_USERNAME'),
+            'password' => env('REDIS_PASSWORD'),
+            'port' => env('REDIS_PORT', '6379'),
+            'database' => env('REDIS_CACHE_DB', '1'),
+            'max_retries' => env('REDIS_MAX_RETRIES', 3),
+            'backoff_algorithm' => env('REDIS_BACKOFF_ALGORITHM', 'decorrelated_jitter'),
+            'backoff_base' => env('REDIS_BACKOFF_BASE', 100),
+            'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
+        ],
+
+    ],
+
+];
+
+------------------------------------------------------------------------------------------
+FICHIER : resources/views/layouts/guest.blade.php
+------------------------------------------------------------------------------------------
+<!DOCTYPE html>
+<html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="csrf-token" content="{{ csrf_token() }}">
+
+        <title>{{ config('app.name', 'Laravel') }}</title>
+
+        <!-- Fonts -->
+        <link rel="preconnect" href="https://fonts.bunny.net">
+        <link href="https://fonts.bunny.net/css?family=figtree:400,500,600&display=swap" rel="stylesheet" />
+
+        <!-- Scripts -->
+        @vite(['resources/css/app.css', 'resources/js/app.js'])
+    </head>
+    <body class="font-sans text-gray-900 antialiased">
+        <div class="min-h-screen flex flex-col sm:justify-center items-center pt-6 sm:pt-0 bg-gray-100">
+            <div>
+                <a href="/">
+                    <x-application-logo class="w-20 h-20 fill-current text-gray-500" />
+                </a>
+            </div>
+
+            <div class="w-full sm:max-w-md mt-6 px-6 py-4 bg-white shadow-md overflow-hidden sm:rounded-lg">
+                {{ $slot }}
+            </div>
+        </div>
+    </body>
+</html>
+
+
+
+##########################################################################################
+# 2. SUPERVISEUR SERVEUR (.NET C#)
+##########################################################################################
+[Dossier résolu : E:\xampp\htdocs\cyber-manager-server]
+
+
+[FICHIER MANQUANT : CyberManager.Server.Host/GenerateurPhpIni.cs]
+
+
+##########################################################################################
+# 3. FICHIERS DIVERS (Modèle php.ini)
+##########################################################################################
+
+------------------------------------------------------------------------------------------
+FICHIER : installer/php.ini.modele
+------------------------------------------------------------------------------------------
+; ============================================================================
+;  Cyber Manager - modèle de php.ini (SOURCE UNIQUE)
+;  Aucun chemin en dur : les {{JETONS}} sont remplacés au démarrage par
+;  GenerateurPhpIni.cs (serveur) et par assembler-bundle.ps1 (test de fabrication).
+;  Les lignes « extension=xxx » décident aussi des DLL embarquées dans le bundle.
+; ============================================================================
+[PHP]
+engine=On
+short_open_tag=Off
+precision=14
+serialize_precision=-1
+output_buffering=4096
+zend.enable_gc=On
+zend.exception_ignore_args=On
+expose_php=Off
+enable_dl=Off
+variables_order="GPCS"
+request_order="GP"
+default_mimetype="text/html"
+default_charset="UTF-8"
+
+max_execution_time=120
+max_input_time=120
+memory_limit=256M
+default_socket_timeout=60
+
+; Production : rien à l'écran, tout dans le journal
+error_reporting=E_ALL & ~E_DEPRECATED & ~E_STRICT
+display_errors=Off
+display_startup_errors=Off
+log_errors=On
+error_log="{{LOGS_DIR}}\php_error.log"
+
+; Envoi de fichiers (sons d'alarme jusqu'à 10 Mo)
+file_uploads=On
+upload_max_filesize=12M
+post_max_size=14M
+max_file_uploads=20
+upload_tmp_dir="{{TEMP_DIR}}"
+sys_temp_dir="{{TEMP_DIR}}"
+session.save_path="{{SESSIONS_DIR}}"
+
+allow_url_fopen=On
+allow_url_include=Off
+date.timezone="UTC"
+
+extension_dir="{{EXT_DIR}}"
+
+; Extensions (ajouter ici, et seulement ici, toute extension réellement requise)
+extension=curl
+extension=fileinfo
+extension=mbstring
+extension=openssl
+extension=pdo_sqlite
+extension=sockets
+extension=zip
+
+; Certificats pour les appels HTTPS sortants (ligne vide si le bundle n'en contient pas)
+{{CA_LIGNES}}
+
+
+==========================================================================================
+BILAN DE LA GÉNÉRATION
+==========================================================================================
+Fichiers inclus : 5
+Fichiers manquants : 1
+
+Fichiers manquants ou illisibles :
+  - serveur/CyberManager.Server.Host/GenerateurPhpIni.cs

@@ -31,6 +31,8 @@ class ServeurPreparer extends Command
 
     /** Un worker php-cgi se termine proprement après ce nombre de requêtes (le service le relance) : évite les fuites mémoire. */
     private const FCGI_MAX_REQUESTS = '500';
+    private const UPLOAD_MAX_FILESIZE = '12M';
+    private const POST_MAX_SIZE       = '14M';
 
     protected $signature = 'serveur:preparer
         {--json : Resultat au format JSON (pour le service Windows)}
@@ -88,6 +90,7 @@ class ServeurPreparer extends Command
         }
         if ($phpPresent) {
             $this->testerPhpCgi($phpCgi, $bilan);
+            $this->verifierLimitesEnvoi($phpCgi, $bilan);
         }
 
         // 2. Cartes réseau (information : Caddy écoute sur toutes)
@@ -245,8 +248,13 @@ class ServeurPreparer extends Command
             $bilan['avertissements'][] = 'Ce PHP n\'est pas une version « NTS » (Non Thread Safe) : c\'est la version recommandée pour FastCGI.';
         }
 
-        // Extensions
-        $m2 = Processus::executer([$phpCgi, '-m'], 15);
+        // Startup errors forcés à l'écran pour CE test seulement (le php.ini de production les met dans le journal).
+        $m2 = Processus::executer([$phpCgi, '-d', 'display_startup_errors=On', '-d', 'display_errors=stderr', '-m'], 15);
+        if (str_contains($m2['erreur'] . $m2['sortie'], 'Unable to load dynamic library')) {
+            $bilan['tests']['extensions'] = ['ok' => false, 'manquantes' => []];
+            $bilan['erreurs'][] = 'Une extension PHP du bundle ne se charge pas : ' . $this->extrait($m2);
+            return;
+        }
         $modules = [];
         foreach (preg_split('/\R/', $m2['sortie']) ?: [] as $ligne) {
             $ligne = strtolower(trim($ligne));
@@ -257,7 +265,7 @@ class ServeurPreparer extends Command
         $manquantes = array_values(array_diff(self::EXTENSIONS_REQUISES, $modules));
         $bilan['tests']['extensions'] = ['ok' => $manquantes === [], 'manquantes' => $manquantes];
         if ($manquantes !== []) {
-            $bilan['erreurs'][] = 'Extensions PHP manquantes dans php-cgi : ' . implode(', ', $manquantes) . ' (à activer dans le php.ini du bundle).';
+            $bilan['erreurs'][] = 'Extensions PHP manquantes dans php-cgi : ' . implode(', ', $manquantes) . ' (à ajouter dans installer\php.ini.modele, puis reconstruire le bundle).';
         }
 
         // Démarrage réel de Laravel : charge vendor/autoload.php (déclenche le contrôle de plateforme de Composer)
@@ -283,6 +291,44 @@ class ServeurPreparer extends Command
         }
     }
 
+    private function optionsPhp(): array
+    {
+        return [
+            '-d', 'upload_max_filesize=' . self::UPLOAD_MAX_FILESIZE,
+            '-d', 'post_max_size=' . self::POST_MAX_SIZE,
+        ];
+    }
+
+    private function commandeWorker(string $phpCgi, int $port): array
+    {
+        return [$phpCgi, ...$this->optionsPhp(), '-b', '127.0.0.1:' . $port];
+    }
+
+    private function verifierLimitesEnvoi(string $phpCgi, array &$bilan): void
+    {
+        $script = tempnam(sys_get_temp_dir(), 'cmlim');
+        if ($script === false) {
+            $bilan['avertissements'][] = 'Test des limites d\'envoi de fichiers ignoré (fichier temporaire impossible).';
+            return;
+        }
+
+        try {
+            file_put_contents($script, '<?php echo ini_get("upload_max_filesize"), "|", ini_get("post_max_size");');
+            $r = Processus::executer([$phpCgi, '-q', ...$this->optionsPhp(), $script], 30);
+
+            $attendu = self::UPLOAD_MAX_FILESIZE . '|' . self::POST_MAX_SIZE;
+            $obtenu  = trim($r['sortie']);
+            $ok      = $obtenu === $attendu;
+
+            $bilan['tests']['limites_envoi'] = ['ok' => $ok, 'valeurs' => $obtenu];
+            if (!$ok) {
+                $bilan['avertissements'][] = "Les limites d'envoi de fichiers ne sont pas appliquées par php-cgi (obtenu « {$obtenu} », attendu « {$attendu} ») : l'envoi de sons de plus de 2 Mo échouera.";
+            }
+        } finally {
+            @unlink($script);
+        }
+    }
+
     // ------------------------------------------------------------------
     // État (ports.json)
     // ------------------------------------------------------------------
@@ -291,7 +337,7 @@ class ServeurPreparer extends Command
     {
         $workers = [];
         foreach ($fastcgi as $port) {
-            $workers[] = ['port' => $port, 'commande' => [$phpCgi, '-b', '127.0.0.1:' . $port]];
+            $workers[] = ['port' => $port, 'commande' => $this->commandeWorker($phpCgi, $port)];
         }
 
         $udp  = ParametresResilience::portDecouverteUdp();

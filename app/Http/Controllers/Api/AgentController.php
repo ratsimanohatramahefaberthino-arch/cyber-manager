@@ -189,7 +189,11 @@ class AgentController extends Controller
         $poste = $this->authentifier($request);
         if ($poste === null) return response()->json(['ok' => false, 'message' => 'Token invalide.'], 401);
 
-        $data = $request->validate(['adresse_ip' => ['nullable', 'ip']] + $this->reglesEmpreinte());
+        $data = $request->validate([
+            'adresse_ip'  => ['nullable', 'ip'],
+            'ecran_actif' => ['nullable', 'boolean'],
+            'demarrage'   => ['nullable', 'boolean'],
+        ] + $this->reglesEmpreinte());
 
         $emp        = IdentiteMaterielle::normaliser($data['empreinte'] ?? null);
         $nomWindows = isset($data['nom_windows']) ? Poste::nettoyerNom($data['nom_windows']) : null;
@@ -221,8 +225,34 @@ class AgentController extends Controller
         if ($poste->etat === Poste::ETAT_HORS_LIGNE) {
             $maj['etat'] = $poste->sessionActive() ? Poste::ETAT_OCCUPE : Poste::ETAT_DISPONIBLE;
         }
+        // Présence réelle : l'Écran plein écran tourne-t-il vraiment sur ce poste ?
+        if (array_key_exists('ecran_actif', $data) && $data['ecran_actif'] !== null) {
+            $maj['ecran_actif'] = (bool) $data['ecran_actif'];
+            if ($maj['ecran_actif'] || $poste->ecran_vu_at === null) {
+                $maj['ecran_vu_at'] = now();   // vu maintenant, ou 1er rapport « absent » : départ du délai
+            }
+        }
+        
         $poste->update($maj);
         IdentiteMaterielle::enregistrer($poste, $emp, $nomWindows);
+
+        // Le Gardien vient de (re)démarrer : le PC a redémarré. Une session restée « en cours » est figée
+        // au dernier signe de vie (temps non facturé) et le poste est verrouillé ; le client reprend ensuite.
+        if (!empty($data['demarrage'])) {
+            $gele = DB::transaction(function () use ($poste, $sessions, $ancienSigne) {
+                $p = Poste::whereKey($poste->id)->lockForUpdate()->first();
+                $s = $p?->sessionActive();
+                if ($s === null || $s->etat !== 'en_cours') {
+                    return false;
+                }
+                return $sessions->suspendre($p, $ancienSigne, Session::PAUSE_COUPURE_POSTE);
+            });
+
+            if ($gele) {
+                Log::info("Poste « {$poste->nom_poste} » : redémarrage détecté, session figée et poste verrouillé.");
+                app(\App\Services\AccesInternetService::class)->couper($poste);
+            }
+        }
 
         if ($etaitEnLigne) {
             $sessions->traiterRetourSiGele($poste);

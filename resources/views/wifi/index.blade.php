@@ -46,7 +46,9 @@
             </button>
             <button type="button" @click="rafraichir(true)" :disabled="rafraichissementEnCours"
                     class="inline-flex h-11 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-base font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-60 transition">
-                <x-icone nom="refresh" class="h-5 w-5 transition-transform" :class="rafraichissementEnCours ? 'animate-spin text-slate-900' : ''" />
+                <span class="inline-flex" :class="rafraichissementEnCours ? 'animate-spin text-slate-900' : ''">
+                    <x-icone nom="refresh" class="h-5 w-5" />
+                </span>
                 <span x-text="rafraichissementEnCours ? 'Actualisation…' : 'Actualiser'"></span>
             </button>
         </div>

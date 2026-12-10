@@ -35,38 +35,57 @@ class InstallationController extends Controller
 
     private function versionInstall(): ?AgentVersion
     {
-        $v = AgentVersion::generale() ?? AgentVersion::pilote() ?? AgentVersion::orderByDesc('id')->first();
-        if ($v) {
-            return $v;
-        }
+        $this->inscrirePaquetDuManifeste();
 
-        // Auto-découverte : si un paquet ecran-*.zip existe dans agent-packages, l'enregistrer automatiquement
-        $dossierPackages = Storage::disk('local')->path('agent-packages');
-        if (is_dir($dossierPackages)) {
-            $fichiers = glob($dossierPackages . DIRECTORY_SEPARATOR . 'ecran-*.zip');
-            if (!empty($fichiers)) {
-                rsort($fichiers);
-                $dernier = $fichiers[0];
-                $nom = basename($dernier);
-                if (preg_match('/^ecran-(.+)\.zip$/', $nom, $matches)) {
-                    $numeroVersion = $matches[1];
-                    try {
-                        return AgentVersion::create([
-                            'version'       => $numeroVersion,
-                            'fichier'       => $nom,
-                            'sha256'        => hash_file('sha256', $dernier),
-                            'taille_octets' => filesize($dernier),
-                            'statut'        => 'generale',
-                            'description'   => 'Version initiale intégrée au serveur',
-                        ]);
-                    } catch (\Throwable $e) {
-                        report($e);
-                    }
-                }
+        return AgentVersion::generale() ?? AgentVersion::pilote() ?? AgentVersion::orderByDesc('id')->first();
+    }
+
+    /**
+     * Le paquet désigné par manifest.json (agent-packages) devient la version « générale » s'il est plus récent
+     * que celle publiée. Empreinte vérifiée. Les postes la reçoivent ensuite par la mise à jour automatique.
+     */
+    private function inscrirePaquetDuManifeste(): void
+    {
+        try {
+            $dossier   = Storage::disk('local')->path(AgentVersion::DOSSIER);
+            $manifeste = $dossier . DIRECTORY_SEPARATOR . 'manifest.json';
+            if (!is_file($manifeste)) return;
+
+            $m       = json_decode((string) @file_get_contents($manifeste), true) ?: [];
+            $version = (string) ($m['version'] ?? '');
+            $fichier = basename((string) ($m['fichier'] ?? ''));
+            $sha     = strtolower((string) ($m['sha256'] ?? ''));
+
+            if (!preg_match('/^[0-9A-Za-z._-]{1,32}$/', $version) || $fichier === '') return;
+            if (AgentVersion::where('version', $version)->exists()) return;   // déjà connue : aucun calcul d'empreinte
+
+            $chemin = $dossier . DIRECTORY_SEPARATOR . $fichier;
+            if (!is_file($chemin)) return;
+
+            $reel = strtolower((string) hash_file('sha256', $chemin));
+            if ($sha !== '' && $reel !== $sha) {
+                Log::warning("Paquet {$fichier} ignoré : l'empreinte ne correspond pas au manifeste.");
+                return;
             }
-        }
 
-        return null;
+            $generale = AgentVersion::generale();
+            if ($generale && version_compare($generale->version, $version, '>=')) return;
+
+            \Illuminate\Support\Facades\DB::transaction(function () use ($version, $fichier, $reel, $chemin) {
+                AgentVersion::where('statut', 'general')->update(['statut' => 'archivee']);
+                AgentVersion::create([
+                    'version'             => $version,
+                    'fichier'             => $fichier,
+                    'sha256'              => $reel,
+                    'taille'              => (int) filesize($chemin),
+                    'notes'               => 'Inscrite automatiquement depuis le manifeste du serveur.',
+                    'statut'              => 'general',
+                    'publiee_generale_at' => now(),
+                ]);
+            });
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /** « 84,2 Mo » / « 320 Ko », ou null si le fichier n'existe pas. */

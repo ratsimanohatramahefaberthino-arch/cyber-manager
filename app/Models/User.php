@@ -22,6 +22,11 @@ class User extends Authenticatable
         'password',
         'telephone',
         'notes_internes',
+        'role',
+        'statut_compte',
+        'avatar',
+        'avatar_maj_at',
+        'email_verified_at',
     ];
 
     protected $hidden = [
@@ -53,7 +58,7 @@ class User extends Authenticatable
     }
 
     // ------------------------------------------------------------------
-    // Avatar — Corrigé pour ne pas dépendre de Apache/XAMPP
+    // Avatar : servi par une route Laravel, sans dépendre du dossier public
     // ------------------------------------------------------------------
 
     public function avatarUrl(): ?string
@@ -64,7 +69,6 @@ class User extends Authenticatable
         if (!Storage::disk('public')->exists($this->avatar)) {
             return null;
         }
-        // Utilise une route Laravel au lieu du dossier public
         $v = $this->avatar_maj_at?->timestamp ?? 0;
         return route('avatar.show', ['user' => $this->id]) . ($v ? '?v=' . $v : '');
     }
@@ -99,7 +103,7 @@ class User extends Authenticatable
     }
 
     // ------------------------------------------------------------------
-    // Vérification email & Réinitialisation mot de passe
+    // Vérification email & réinitialisation du mot de passe
     // ------------------------------------------------------------------
 
     public function genererCodeVerification(): string
@@ -150,7 +154,7 @@ class User extends Authenticatable
     }
 
     // ------------------------------------------------------------------
-    // Étape 6 : Sécurité Login
+    // Sécurité de connexion
     // ------------------------------------------------------------------
 
     public function estVerrouille(): bool

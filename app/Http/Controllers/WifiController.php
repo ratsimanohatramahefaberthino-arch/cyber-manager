@@ -42,8 +42,8 @@ class WifiController extends Controller
 
     public function index()
     {
-        $this->syncSilencieuse();
-
+        // Aucune synchro bloquante ici : le tableau se remplit par le sondage JSON (/wifi/etat).
+        // Routeur éteint = la page s'affiche quand même.
         return view('wifi.index', ['config' => $this->configFront()]);
     }
 
@@ -52,9 +52,12 @@ class WifiController extends Controller
         $this->syncSilencieuse();
 
         return response()->json(array_merge($this->charge(), [
-            'vouchers_disponibles' => $this->vouchersDisponibles(),
-            'vouchers_warning'     => $this->vouchersWarning(),
-            'sync'                 => $this->wifiSessions->etatSynchro(),
+            'vouchers_disponibles' => $this->securise(fn () => $this->vouchersDisponibles(), []),
+            'vouchers_warning'     => $this->securise(fn () => $this->vouchersWarning(), null),
+            'sync'                 => $this->securise(
+                fn () => $this->wifiSessions->etatSynchro(),
+                ['ok' => true, 'at' => null, 'erreur' => null]
+            ),
         ]));
     }
 
@@ -656,9 +659,17 @@ class WifiController extends Controller
             'lignesInitiales'     => $charge['lignes'],
             'statsInitiales'      => $charge['stats'],
             'serveurMs'           => $charge['serveur_ms'],
-            'vouchersDisponibles' => $this->vouchersDisponibles(),
-            'vouchersWarning'     => $this->vouchersWarning(),
-            'alarme'              => WifiAlarmController::reglagesActuels(),
+            'vouchersDisponibles' => $this->securise(fn () => $this->vouchersDisponibles(), []),
+            'vouchersWarning'     => $this->securise(fn () => $this->vouchersWarning(), null),
+            'alarme'              => $this->securise(fn () => WifiAlarmController::reglagesActuels(), [
+                'enabled'        => true,
+                'volume'         => 70,
+                'duree_secondes' => 0,
+                'taille_max_mo'  => 10,
+                'son_nom'        => null,
+                'son_url'        => null,
+                'son_builtin'    => 'bip-classique',
+            ]),
             'sonsParDefaut'       => $this->sonsParDefaut(),
             'urlEtat'             => route('wifi.etat'),
             'urlSession'          => url('/wifi/session'),
@@ -671,6 +682,17 @@ class WifiController extends Controller
             'urlReinitialiser'    => route('wifi.alarme.reinitialiser'),
             'urlHotspot'          => route('hotspot.index'),
         ];
+    }
+
+    /** Exécute un calcul annexe : en cas d'erreur, la page s'affiche avec une valeur par défaut (jamais d'erreur 500). */
+    private function securise(callable $travail, mixed $defaut): mixed
+    {
+        try {
+            return $travail();
+        } catch (\Throwable $e) {
+            report($e);
+            return $defaut;
+        }
     }
 
     /** Une seule requête SQL (+ relations préchargées) alimente le tableau ET les KPI. */
@@ -690,10 +712,16 @@ class WifiController extends Controller
         ];
     }
 
-    private function lignesSerialisees(Collection $sessions): array
+private function lignesSerialisees(Collection $sessions): array
     {
-        $tarifDefaut = $this->tarifService->tarifWifi();   // 1 requête, pas une par ligne
-        $macsActives = $this->wifiSessions->macsEncoreActives();
+        $tarifDefaut = $this->securise(fn () => $this->tarifService->tarifWifi(), null);
+
+        // Sécurité : si le routeur MikroTik est éteint/injoignable, on ne plante PAS la page
+        try {
+            $macsActives = $this->wifiSessions->macsEncoreActives();
+        } catch (\Throwable $e) {
+            $macsActives = null;
+        }
 
         $macsOuvertes = $sessions
             ->filter(fn ($s) => $s->etat_wifi !== Session::WIFI_TERMINE)

@@ -1,0 +1,4591 @@
+==========================================================================================
+DIAGNOSTIC CIBLÉ — PROBLÈME P4
+Portail captif : erreur 405 Method Not Allowed à la soumission du voucher
+==========================================================================================
+Date : 08/12/2026 19:17:03
+
+SCÉNARIO OBSERVÉ :
+- Un appareil se connecte au WiFi (SSID INSIDE2G/INSIDE5G).
+- La page captive s'ouvre, le formulaire voucher s'affiche.
+- L'utilisateur saisit un voucher valide et valide.
+- Réponse : '405 Method Not Allowed — Something is broken'.
+
+OBJECTIF : identifier la cause racine exacte dans le code fourni,
+puis corriger définitivement. Ne produire AUCUN code avant
+d'avoir localisé la cause avec certitude (fichier + extrait).
+
+
+------------------------------------------------------------------------------------------
+FICHIER : routes/web.php
+------------------------------------------------------------------------------------------
+<?php
+
+use App\Http\Controllers\HotspotController;
+use App\Http\Controllers\ProfileController;
+use App\Http\Middleware\RoleMiddleware;
+use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\PosteController;
+use App\Http\Controllers\SessionController;
+use App\Http\Controllers\TarifController;
+use App\Http\Controllers\WifiController;
+use App\Http\Controllers\MikroTikStatusController;
+use App\Http\Controllers\WifiAlarmController;
+use App\Http\Controllers\PortailController;
+use App\Http\Controllers\Api\AgentController;
+use App\Http\Controllers\ParametresController;
+use App\Http\Controllers\HistoriqueController;
+use App\Http\Controllers\StatistiqueController;
+use App\Http\Controllers\EnregistrementController;
+use App\Http\Controllers\ProductionController;
+use App\Http\Controllers\AvatarController;
+use App\Http\Controllers\PersonnelController;
+use App\Http\Controllers\InstallationController;
+use App\Http\Controllers\VersionsController;
+use App\Http\Controllers\ParcController;
+use App\Http\Controllers\IncidentController;
+use App\Http\Controllers\ResilienceParametresController;
+use App\Http\Controllers\RevisionController;
+
+/*
+|--------------------------------------------------------------------------
+| Routes publiques
+|--------------------------------------------------------------------------
+*/
+
+Route::get('/', function () {
+    if (auth()->check()) {
+        return redirect()->route('dashboard');
+    }
+    return redirect()->route('login');
+});
+
+/*
+|--------------------------------------------------------------------------
+| Routes protégées (auth) — admin ET personnel
+| Les blocs « $admin » sont réservés à l'administrateur.
+|--------------------------------------------------------------------------
+*/
+
+$admin = RoleMiddleware::class . ':admin';
+
+Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
+
+    // Dashboard
+    Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
+
+    // Tarifs : consultation pour tous, modification réservée à l'admin
+    Route::get('/tarifs', [TarifController::class, 'index'])->name('tarifs.index');
+    Route::post('/tarifs/simuler', [TarifController::class, 'simuler'])->name('tarifs.simuler');
+
+    Route::middleware($admin)->group(function () {
+        Route::post('/tarifs/passer-separe', [TarifController::class, 'passerSepare'])->name('tarifs.passer-separe');
+        Route::post('/tarifs/passer-unifie', [TarifController::class, 'passerUnifie'])->name('tarifs.passer-unifie');
+        Route::post('/tarifs/reinitialiser', [TarifController::class, 'reinitialiser'])->name('tarifs.reinitialiser');
+        Route::patch('/tarifs/{tarif}', [TarifController::class, 'update'])->name('tarifs.update');
+        Route::post('/tarifs/{tarif}/raccourcis', [TarifController::class, 'storeRaccourci'])->name('tarifs.raccourcis.store');
+        Route::delete('/tarifs/{tarif}/raccourcis/{raccourci}', [TarifController::class, 'destroyRaccourci'])->name('tarifs.raccourcis.destroy');
+    });
+
+    // Sessions
+    Route::get('/sessions', [SessionController::class, 'index'])->name('sessions.index');
+    Route::post('/sessions', [SessionController::class, 'store'])->name('sessions.store');
+
+    // Postes
+    Route::get('/postes',       [PosteController::class, 'index'])->name('postes.index');
+    Route::get('/postes/etat',  [PosteController::class, 'etat'])->name('postes.etat');
+
+    Route::post('/postes/raccourcis',                [PosteController::class, 'ajouterRaccourci'])->name('postes.raccourcis.store');
+    Route::post('/postes/raccourcis/{id}/supprimer', [PosteController::class, 'supprimerRaccourci'])->name('postes.raccourcis.destroy');
+
+    Route::get('/postes/{poste}/chat',         [PosteController::class, 'chat'])->name('postes.chat');
+    Route::post('/postes/{poste}/message',     [PosteController::class, 'envoyerMessage'])->name('postes.message');
+
+    Route::post('/postes/{poste}/demarrer',    [PosteController::class, 'demarrer'])->name('postes.demarrer');
+    Route::post('/postes/{poste}/fermer',      [PosteController::class, 'fermer'])->name('postes.fermer');
+    Route::post('/postes/{poste}/suspendre',   [PosteController::class, 'suspendre'])->name('postes.suspendre');
+    Route::post('/postes/{poste}/reprendre',   [PosteController::class, 'reprendre'])->name('postes.reprendre');
+    Route::post('/postes/{poste}/verrouiller', [PosteController::class, 'verrouiller'])->name('postes.verrouiller');
+    Route::post('/postes/{poste}/debloquer',   [PosteController::class, 'debloquer'])->name('postes.debloquer');
+    Route::post('/postes/{poste}/desactiver',  [PosteController::class, 'desactiver'])->name('postes.desactiver');
+    Route::post('/postes/{poste}/activer',     [PosteController::class, 'activer'])->name('postes.activer');
+    Route::post('/postes/{poste}/arreter',     [PosteController::class, 'arreter'])->name('postes.arreter');
+    Route::post('/postes/{poste}/recharger',   [PosteController::class, 'recharger'])->name('postes.recharger');
+
+    // Incidents (lecture pour tous les connectés)
+    Route::get('/incidents',          [IncidentController::class, 'index'])->name('incidents.index');
+    Route::get('/incidents/bandeau',  [IncidentController::class, 'bandeau'])->name('incidents.bandeau');
+    Route::get('/incidents/{incident}', [IncidentController::class, 'show'])->whereNumber('incident')->name('incidents.show');
+
+    // ADMIN : enregistrement, paramètres, personnel, versions, installation
+    Route::middleware($admin)->group(function () {
+        // Enregistrement
+        Route::get('/enregistrement',                          [EnregistrementController::class, 'index'])->name('enregistrement.index');
+        Route::post('/enregistrement/code',                    [EnregistrementController::class, 'regenererCode'])->name('enregistrement.code');
+        Route::post('/enregistrement/postes/{poste}/renommer', [EnregistrementController::class, 'renommer'])->name('enregistrement.renommer');
+        Route::post('/enregistrement/postes/{poste}/separer',  [EnregistrementController::class, 'separer'])->name('enregistrement.separer');
+        Route::post('/enregistrement/postes/{poste}/ignorer',  [EnregistrementController::class, 'ignorerConflit'])->name('enregistrement.ignorer');
+
+        // Paramètres généraux
+        Route::get('/parametres',         [ParametresController::class, 'index'])->name('parametres.index');
+        Route::post('/parametres',        [ParametresController::class, 'update'])->name('parametres.update');
+        Route::delete('/parametres/logo', [ParametresController::class, 'supprimerLogo'])->name('parametres.logo.supprimer');
+
+        // Mode Production
+        Route::get('/parametres/production',  [ProductionController::class, 'index'])->name('parametres.production.index');
+        Route::post('/parametres/production', [ProductionController::class, 'appliquer'])->name('parametres.production.appliquer');
+
+        // Gestion du Personnel
+        Route::get('/parametres/personnel',                                     [PersonnelController::class, 'index'])->name('parametres.personnel.index');
+        Route::post('/parametres/personnel',                                    [PersonnelController::class, 'store'])->name('parametres.personnel.store');
+        Route::patch('/parametres/personnel/{utilisateur}',                     [PersonnelController::class, 'update'])->name('parametres.personnel.update');
+        Route::delete('/parametres/personnel/{utilisateur}',                    [PersonnelController::class, 'destroy'])->name('parametres.personnel.destroy');
+        Route::post('/parametres/personnel/{utilisateur}/reinitialiser',        [PersonnelController::class, 'reinitialiserMotDePasse'])->name('parametres.personnel.reinitialiser');
+        Route::post('/parametres/personnel/{utilisateur}/deconnecter-partout',  [PersonnelController::class, 'deconnecterPartout'])->name('parametres.personnel.deconnecter');
+        Route::delete('/parametres/personnel/{utilisateur}/avatar',             [PersonnelController::class, 'supprimerAvatar'])->name('parametres.personnel.avatar.supprimer');
+        Route::post('/parametres/personnel/{utilisateur}/debloquer',            [PersonnelController::class, 'debloquer'])->name('parametres.personnel.debloquer');
+
+        // Installation (Étape 9)
+        Route::get('/parametres/installation',             [InstallationController::class, 'index'])->name('parametres.installation.index');
+        Route::get('/parametres/installation/telecharger', [InstallationController::class, 'telecharger'])->name('parametres.installation.telecharger');
+        Route::get('/parametres/installation/fichier/{cle}', [InstallationController::class, 'fichier'])->name('parametres.installation.fichier');
+        Route::get('/parametres/installation/postes',      [InstallationController::class, 'postes'])->name('parametres.installation.postes');
+        Route::post('/parametres/installation/postes/{poste}/renommer', [InstallationController::class, 'renommer'])->name('parametres.installation.renommer');
+
+        // Versions (Étape 10)
+        Route::get('/parametres/versions',                     [VersionsController::class, 'index'])->name('parametres.versions.index');
+        Route::post('/parametres/versions/televerser',         [VersionsController::class, 'televerser'])->name('parametres.versions.televerser');
+        Route::post('/parametres/versions/{version}/pilote',   [VersionsController::class, 'pilote'])->name('parametres.versions.pilote');
+        Route::post('/parametres/versions/{version}/general',  [VersionsController::class, 'general'])->name('parametres.versions.general');
+        Route::post('/parametres/versions/{version}/depublier',[VersionsController::class, 'depublier'])->name('parametres.versions.depublier');
+        Route::delete('/parametres/versions/{version}',        [VersionsController::class, 'supprimer'])->name('parametres.versions.supprimer');
+        Route::get('/parametres/versions/{version}/telecharger', [VersionsController::class, 'telecharger'])->name('parametres.versions.telecharger');
+        Route::post('/parametres/versions/forcer-maj',           [VersionsController::class, 'forcerMiseAJour'])->name('parametres.versions.forcer');
+
+        // Routes pour le Parc (Étape 11)
+        Route::get('/parametres/parc',                          [ParcController::class, 'index'])->name('parametres.parc.index');
+        Route::post('/parametres/parc/{poste}/renommer',        [ParcController::class, 'renommer'])->name('parametres.parc.renommer');
+        Route::post('/parametres/parc/{poste}/maintenance',     [ParcController::class, 'maintenance'])->name('parametres.parc.maintenance');
+        Route::get('/parametres/parc/{poste}/logs',             [ParcController::class, 'logs'])->name('parametres.parc.logs');
+        Route::post('/parametres/parc/{poste}/redemarrer',      [ParcController::class, 'redemarrer'])->name('parametres.parc.redemarrer');
+        Route::post('/parametres/parc/restrictions',            [ParcController::class, 'restrictions'])->name('parametres.parc.restrictions');
+
+        // Décisions sur les incidents
+        Route::post('/incidents/horloge/confirmer',              [IncidentController::class, 'confirmerHorloge'])->name('incidents.horloge.confirmer');
+        Route::post('/incidents/{incident}/reprendre-tout',      [IncidentController::class, 'reprendreTout'])->name('incidents.reprendre-tout');
+        Route::post('/incidents/{incident}/cloturer-tout',       [IncidentController::class, 'cloturerTout'])->name('incidents.cloturer-tout');
+        Route::post('/incidents/{incident}/acquitter',           [IncidentController::class, 'acquitter'])->name('incidents.acquitter');
+        Route::post('/incidents/{incident}/sessions/{session}/reprendre', [IncidentController::class, 'reprendreSession'])->name('incidents.session.reprendre');
+        Route::post('/incidents/{incident}/sessions/{session}/cloturer',  [IncidentController::class, 'cloturerSession'])->name('incidents.session.cloturer');
+
+        // Réglages de résilience
+        Route::get('/parametres/resilience',                [ResilienceParametresController::class, 'index'])->name('parametres.resilience.index');
+        Route::post('/parametres/resilience',               [ResilienceParametresController::class, 'update'])->name('parametres.resilience.update');
+        Route::post('/parametres/resilience/reinitialiser', [ResilienceParametresController::class, 'reinitialiser'])->name('parametres.resilience.reinitialiser');
+    });
+
+    // Historique et statistiques
+    Route::get('/historique',        [HistoriqueController::class, 'index'])->name('historique.index');
+    Route::get('/historique/export', [HistoriqueController::class, 'export'])->name('historique.export');
+    Route::get('/statistiques',      [StatistiqueController::class, 'index'])->name('statistiques.index');
+
+    // Profil utilisateur
+    Route::get('/profile',            [ProfileController::class, 'edit'])->name('profile.edit');
+    Route::patch('/profile',          [ProfileController::class, 'update'])->name('profile.update');
+    Route::patch('/profile/password', [ProfileController::class, 'updatePassword'])->name('profile.password');
+    Route::delete('/profile/avatar',  [ProfileController::class, 'supprimerAvatar'])->name('profile.avatar.supprimer');
+
+    // Alias pour la compatibilité
+    Route::get('/mon-profil', [ProfileController::class, 'edit'])->name('parametres.profil');
+
+    // Route pour "Changer de compte"
+    Route::post('/changer-compte', function () {
+        auth()->logout();
+        request()->session()->invalidate();
+        request()->session()->regenerateToken();
+        return redirect()->route('login')->with('info', 'Vous avez été déconnecté pour changer de compte.');
+    })->name('changer-compte');
+
+    // MikroTik — statut
+    Route::get('/mikrotik/statut', [MikroTikStatusController::class, 'show'])->name('mikrotik.statut');
+    Route::get('/api/revision', [RevisionController::class, 'show'])->name('revision');
+
+    // HotSpot
+    Route::get('/hotspot', [HotspotController::class, 'index'])->name('hotspot.index');
+    Route::get('/hotspot/etat', [HotspotController::class, 'etat'])->name('hotspot.etat');
+    Route::get('/hotspot/options-mikrotik', [HotspotController::class, 'optionsMikrotik'])->name('hotspot.options-mikrotik');
+    Route::post('/hotspot/generer', [HotspotController::class, 'generer'])->name('hotspot.generer');
+    Route::post('/hotspot/ajouter', [HotspotController::class, 'ajouter'])->name('hotspot.ajouter');
+    Route::get('/hotspot/imprimer/{lot}', [HotspotController::class, 'imprimerLot'])->name('hotspot.imprimer.lot');
+    Route::get('/hotspot/imprimer-disponibles', [HotspotController::class, 'imprimerDisponibles'])->name('hotspot.imprimer.disponibles');
+    Route::post('/hotspot/{voucher}/proteger', [HotspotController::class, 'proteger'])->name('hotspot.proteger');
+    Route::post('/hotspot/appareils/{appareil}/renommer', [HotspotController::class, 'renommerAppareil'])->name('hotspot.appareils.renommer');
+    Route::post('/hotspot/synchroniser-tout', [HotspotController::class, 'synchroniserTout'])->name('hotspot.synchroniser-tout');
+    Route::post('/hotspot/supprimer-masse', [HotspotController::class, 'supprimerMasse'])->name('hotspot.supprimer-masse');
+    Route::post('/hotspot/pool-mode', [HotspotController::class, 'poolMode'])->name('hotspot.pool-mode');
+
+    // Wi-Fi
+    Route::get('/wifi', [WifiController::class, 'index'])->name('wifi.index');
+    Route::get('/wifi/etat', [WifiController::class, 'etat'])->name('wifi.etat');
+
+    Route::get('/wifi/comptes', [WifiController::class, 'comptes'])->name('wifi.comptes');
+    Route::post('/wifi/sync', [WifiController::class, 'syncNow'])->name('wifi.sync');
+    Route::post('/wifi/deconnecter', [WifiController::class, 'deconnecter'])->name('wifi.deconnecter');
+    Route::post('/wifi/comptes/{username}/toggle', [WifiController::class, 'toggleCompte'])->name('wifi.comptes.toggle');
+    Route::delete('/wifi/comptes/{username}', [WifiController::class, 'supprimerCompte'])->name('wifi.comptes.supprimer');
+
+    Route::post('/wifi/session/{session}/arreter',  [WifiController::class, 'arreter'])->name('wifi.session.arreter');
+    Route::post('/wifi/session/{session}/continuer', [WifiController::class, 'continuer'])->name('wifi.session.continuer');
+    Route::delete('/wifi/session/{session}',         [WifiController::class, 'supprimer'])->name('wifi.session.supprimer');
+    Route::post('/wifi/session/supprimer-masse',     [WifiController::class, 'supprimerMasse'])->name('wifi.session.supprimer-masse');
+    Route::post('/wifi/session/{session}/remarque', [WifiController::class, 'enregistrerRemarque'])->name('wifi.session.remarque');
+
+    Route::post('/wifi/session/{session}/alarme',            [WifiController::class, 'definirAlarme'])->name('wifi.session.alarme');
+    Route::post('/wifi/session/{session}/alarme/prolonger',  [WifiController::class, 'prolongerAlarme'])->name('wifi.session.alarme.prolonger');
+    Route::post('/wifi/session/{session}/alarme/annuler',    [WifiController::class, 'annulerAlarme'])->name('wifi.session.alarme.annuler');
+    Route::post('/wifi/session/{session}/alarme/acquitter',  [WifiController::class, 'acquitterAlarme'])->name('wifi.session.alarme.acquitter');
+    Route::post('/wifi/session/{session}/alarme/declencher', [WifiController::class, 'marquerAlarmeDeclenchee'])->name('wifi.session.alarme.declencher');
+
+    // Réglages de l'alarme Wi-Fi
+    Route::get('/wifi/alarme', [WifiAlarmController::class, 'index'])->name('wifi.alarme.index');
+    Route::middleware($admin)->group(function () {
+        Route::post('/wifi/alarme/reglages',      [WifiAlarmController::class, 'reglages'])->name('wifi.alarme.reglages');
+        Route::post('/wifi/alarme/son',           [WifiAlarmController::class, 'uploader'])->name('wifi.alarme.son');
+        Route::post('/wifi/alarme/son/choisir',   [WifiAlarmController::class, 'choisirSon'])->name('wifi.alarme.son.choisir');
+        Route::delete('/wifi/alarme/son',         [WifiAlarmController::class, 'supprimerSon'])->name('wifi.alarme.son.supprimer');
+        Route::get('/wifi/alarme/son/lire',       [WifiAlarmController::class, 'lire'])->name('wifi.alarme.son.lire');
+        Route::post('/wifi/alarme/reinitialiser', [WifiAlarmController::class, 'reinitialiser'])->name('wifi.alarme.reinitialiser');
+
+        // Portail Captif (Admin)
+        Route::get('/admin/portail', [PortailController::class, 'adminIndex'])->name('portail.admin');
+        Route::post('/admin/portail', [PortailController::class, 'adminSave'])->name('portail.admin.save');
+        Route::post('/admin/portail/reset', [PortailController::class, 'adminResetDefaults'])->name('portail.admin.reset');
+        Route::post('/admin/portail/configurer', [PortailController::class, 'configurerRouteur'])->name('portail.admin.configurer');
+        Route::get('/admin/portail/detecter-routeur', [PortailController::class, 'detecterRouteur'])->name('portail.admin.detecter');
+    });
+
+});
+
+/*
+|--------------------------------------------------------------------------
+| Portail Captif (Client - Pas de Auth)
+|--------------------------------------------------------------------------
+*/
+
+Route::get('/portail', [PortailController::class, 'login'])->name('portail.login');
+Route::get('/portail/dashboard', [PortailController::class, 'dashboard'])->name('portail.dashboard');
+Route::get('/api/portail/stats', [PortailController::class, 'apiStats'])->name('portail.api');
+Route::get('/api/sante', [\App\Http\Controllers\SanteController::class, 'show'])
+    ->withoutMiddleware([
+        \Illuminate\Cookie\Middleware\EncryptCookies::class,
+        \Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse::class,
+        \Illuminate\Session\Middleware\StartSession::class,
+        \Illuminate\View\Middleware\ShareErrorsFromSession::class,
+        \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,
+    ])->name('sante');
+
+/*
+|--------------------------------------------------------------------------
+| API pour les Agents Windows
+|--------------------------------------------------------------------------
+*/
+
+Route::prefix('api/agent')->group(function () {
+    Route::post('/handshake', [AgentController::class, 'handshake'])->middleware('throttle:30,1');
+    Route::post('/heartbeat', [AgentController::class, 'heartbeat']);
+    Route::post('/activer',   [AgentController::class, 'activer']);
+    Route::post('/message',   [AgentController::class, 'message']);
+    Route::post('/session/suspendre', [AgentController::class, 'suspendreSession']);
+    Route::post('/session/reprendre', [AgentController::class, 'reprendreSession']);
+    Route::post('/session/fermer',    [AgentController::class, 'fermerSession']);
+    Route::get('/commandes',  [AgentController::class, 'commandes']);
+    Route::post('/commandes/{commande}/confirmer', [AgentController::class, 'confirmerCommande']);
+    Route::get('/logo',       [AgentController::class, 'logo'])->name('agent.logo');
+});
+
+// Route pour servir les avatars sans dépendre du dossier public
+Route::get('/avatar/{user}', [AvatarController::class, 'show'])->name('avatar.show');
+
+/*
+|--------------------------------------------------------------------------
+| Authentification (Breeze)
+|--------------------------------------------------------------------------
+*/
+
+require __DIR__.'/auth.php';
+require __DIR__.'/agent_maj.php';
+
+
+------------------------------------------------------------------------------------------
+FICHIER : routes/api.php
+------------------------------------------------------------------------------------------
+<?php
+
+use App\Models\CyberSetting;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
+
+/*
+|--------------------------------------------------------------------------
+| Routes API
+|--------------------------------------------------------------------------
+*/
+
+require __DIR__.'/desinstallation.php';
+
+// Route de santé pour surveiller l'état du serveur et de la base (service Windows)
+Route::get('/sante', function () {
+    try {
+        DB::select('select 1');
+        $pouls   = (int) (CyberSetting::reseau('serveur.alive_at') ?? 0);
+        $horloge = CyberSetting::reseau('serveur.horloge_bloquee') === '1';
+
+        return response()->json([
+            'ok'              => true,
+            'base'            => true,
+            'horloge_bloquee' => $horloge,
+            'planificateur_s' => $pouls > 0 ? max(0, now()->getTimestamp() - $pouls) : null,
+        ]);
+    } catch (\Throwable) {
+        return response()->json(['ok' => false, 'base' => false], 503);
+    }
+});
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Http/Controllers/PortailController.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\CyberSetting;
+use App\Models\PortailParametre;
+use App\Models\Session;
+use App\Services\MikroTikService;
+use App\Services\MikroTikStatusService;
+use App\Services\PortailConfig;
+use App\Services\ReseauService;
+use App\Services\TarifService;
+use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
+
+class PortailController extends Controller
+{
+    private const MESSAGES = [
+        'required'        => 'Le champ « :attribute » est obligatoire.',
+        'regex'           => 'Le champ « :attribute » n\'a pas un format valide.',
+        'in'              => 'Le choix « :attribute » n\'est pas valide.',
+        'integer'         => '« :attribute » doit être un nombre entier.',
+        'between.numeric' => '« :attribute » doit être compris entre :min et :max.',
+        'max.string'      => '« :attribute » est trop long (:max caractères au plus).',
+        'max.file'        => 'Le logo est trop lourd (2 Mo au plus).',
+        'image'           => 'Le logo doit être une image.',
+        'mimes'           => 'Le logo doit être un fichier PNG, JPG ou WebP.',
+        'uploaded'        => 'Le logo n\'a pas pu être envoyé.',
+        'ipv4'            => '« :attribute » doit être une adresse IPv4 valide (ex : 192.168.1.10).',
+    ];
+
+    private const ATTRIBUTS = [
+        'titre'               => 'Titre',
+        'titre_taille'        => 'Taille du titre',
+        'message'             => 'Message de bienvenue',
+        'police'              => 'Police',
+        'fond_type'           => 'Type de fond',
+        'bouton_rayon'        => 'Arrondi du bouton',
+        'footer_texte'        => 'Texte sous le bouton',
+        'annonce_texte'       => 'Texte de l\'annonce',
+        'logo'                => 'Logo',
+        'titre_couleur'       => 'Couleur du titre',
+        'message_couleur'     => 'Couleur du message',
+        'fond_couleur_1'      => 'Fond principal',
+        'fond_couleur_2'      => 'Halo du fond',
+        'carte_couleur'       => 'Fond de la carte',
+        'carte_texte'         => 'Texte de la carte',
+        'bouton_fond'         => 'Fond du bouton',
+        'bouton_texte'        => 'Texte du bouton',
+        'accent_couleur'      => 'Couleur d\'accent',
+        'annonce_fond'        => 'Fond de la bannière',
+        'annonce_texte_color' => 'Texte de la bannière',
+        'portail_domaine'     => 'Nom de la page',
+        'portail_ip_serveur'  => 'Adresse de ce PC',
+        'mikrotik_host'       => 'Adresse du routeur',
+        'mikrotik_port'       => 'Port du routeur',
+        'mikrotik_user'       => 'Utilisateur du routeur',
+        'mikrotik_password'   => 'Mot de passe du routeur',
+    ];
+
+    private const CLES_CACHE_ROUTEUR = ['mikrotik.statut', 'wifi_sync_etat_routeur', 'wifi_sync_derniere_tentative'];
+
+    public function __construct(
+        private MikroTikService $mikroTik,
+        private TarifService $tarifService,
+        private MikroTikStatusService $statutRouteur,
+    ) {}
+
+    public static function parametresParDefaut(): array
+    {
+        return PortailConfig::defauts();
+    }
+
+    // ------------------------------------------------------------------
+    // Petits utilitaires « jamais d'erreur 500 » (Règle 3)
+    // ------------------------------------------------------------------
+
+    private function reglage(string $cle, ?string $defaut = null): ?string
+    {
+        try {
+            return CyberSetting::reseau($cle, $defaut);
+        } catch (\Throwable) {
+            return $defaut;
+        }
+    }
+
+    private function oublierCachesRouteur(): void
+    {
+        foreach (self::CLES_CACHE_ROUTEUR as $cle) {
+            try {
+                Cache::forget($cle);
+            } catch (\Throwable) {
+            }
+        }
+    }
+
+    private function statutRouteurSecurise(): array
+    {
+        try {
+            return $this->statutRouteur->obtenir();
+        } catch (\Throwable $e) {
+            return [
+                'configure' => filled($this->reglage('mikrotik_host')),
+                'connecte'  => false,
+                'identity'  => null,
+                'version'   => null,
+                'erreur'    => mb_substr($e->getMessage(), 0, 200),
+                'verifie_a' => now()->toIso8601String(),
+            ];
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Détection
+    // ------------------------------------------------------------------
+
+    /**
+     * Détecte l'adresse IP du MikroTik sur toutes les cartes réseau physiques.
+     * Les candidats viennent des passerelles réelles et des sous-réseaux réels (masque réel : classe A, B ou C).
+     */
+    public function detecterRouteur(): JsonResponse
+    {
+        try {
+            $portApi    = (int) ($this->reglage('mikrotik_port') ?: 8728);
+            $interfaces = ReseauService::interfaces();
+            $candidats  = ReseauService::candidatsPasserelles();
+
+            $trouve        = null;
+            $ipServeurFace = null;
+
+            foreach ($candidats as $ipCandidat) {
+                if (ReseauService::testerPort($ipCandidat, $portApi, 0.4)) {
+                    $trouve        = $ipCandidat;
+                    $ipServeurFace = ReseauService::ipFaisantFaceA($trouve, $portApi, 0.5);
+                    break;
+                }
+            }
+
+            if (!$ipServeurFace) {
+                $ipServeurFace = ReseauService::ipPrincipale();
+            }
+
+            return response()->json([
+                'succes'          => (bool) $trouve,
+                'passerelle'      => $trouve,
+                'ip_serveur'      => $ipServeurFace,
+                'port_api_ouvert' => (bool) $trouve,
+                'interfaces'      => $interfaces,
+                'message'         => $trouve
+                    ? "Routeur MikroTik détecté à l'adresse {$trouve} (port API {$portApi} ouvert). Saisissez ensuite l'utilisateur et le mot de passe."
+                    : "Aucun routeur MikroTik trouvé avec le port {$portApi} ouvert sur vos cartes réseau actives ("
+                        . count($candidats) . ' adresse(s) testée(s)).',
+            ], 200, [], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'succes'     => false,
+                'passerelle' => null,
+                'message'    => 'Erreur de détection réseau : ' . $e->getMessage(),
+                'interfaces' => [],
+            ], 200);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Administration
+    // ------------------------------------------------------------------
+
+    public function adminIndex(Request $request)
+    {
+        $config     = PortailConfig::charger();
+        $port       = (int) ($request->getPort() ?: 80);
+        $ip         = $this->ipServeur(new MikroTikService());
+        $domaine    = ReseauService::domaineLocal();
+        $suffixe    = ($port !== 80 ? ':' . $port : '') . '/portail';
+        $interfaces = ReseauService::interfaces();
+
+        $tarif = null;
+        try {
+            $tarif = $this->tarifService->tarifWifi();
+        } catch (\Throwable) {
+        }
+
+        return view('portail.admin', [
+            'config'        => $config,
+            'polices'       => PortailConfig::POLICES,
+            'logoUrl'       => $config['logo'] ? Storage::url($config['logo']) : '',
+            'port'          => $port,
+            'domaine'       => $domaine,
+            'ipServeur'     => $ip,
+            'ipManuelle'    => $this->reglage('portail_ip_serveur'),
+            'interfaces'    => $interfaces,
+            'urlIp'         => $ip ? 'http://' . $ip . $suffixe : null,
+            'urlNom'        => $domaine ? 'http://' . $domaine . $suffixe : null,
+            'tarifTexte'    => $tarif ? "{$tarif->montant_par_minute} Ar/min · minimum {$tarif->montant_minimum} Ar" : null,
+            'routeur'       => $this->statutRouteurSecurise(),
+            'routeurConfig' => [
+                'host'                => $this->reglage('mikrotik_host'),
+                'port'                => $this->reglage('mikrotik_port'),
+                'user'                => $this->reglage('mikrotik_user'),
+                'mot_de_passe_defini' => filled($this->reglage('mikrotik_password')),
+            ],
+            'sync'          => $this->etatSynchro($ip),
+        ]);
+    }
+
+    public function adminSave(Request $request)
+    {
+        return $this->traiter($request, $request->boolean('diffuser'), false);
+    }
+
+    /** Bouton « Réinitialiser et redémarrer le HotSpot » : enregistre, diffuse ET relance le HotSpot. */
+    public function configurerRouteur(Request $request)
+    {
+        return $this->traiter($request, true, true);
+    }
+
+    public function adminResetDefaults()
+    {
+        $defauts = PortailConfig::defauts();
+        unset($defauts['logo']);
+        PortailConfig::enregistrer($defauts);
+
+        return redirect()->route('portail.admin')
+            ->with('onglet', 'design')
+            ->with('success', 'Textes et couleurs remis comme à l\'origine.');
+    }
+
+    private function traiter(Request $request, bool $diffuser, bool $redemarrer)
+    {
+        $d = $request->validate($this->regles(), self::MESSAGES, self::ATTRIBUTS);
+
+        $valeurs = [];
+        foreach (PortailConfig::CHAMPS as $cle) {
+            $valeurs[$cle] = $d[$cle] ?? ($cle === 'annonce_active' ? '0' : '');
+        }
+
+        $ancienLogo  = PortailParametre::get('logo');
+        $nouveauLogo = $ancienLogo;
+        if ($request->hasFile('logo')) {
+            $nouveauLogo = $request->file('logo')->store('portail', 'public');
+        } elseif ($request->boolean('supprimer_logo')) {
+            $nouveauLogo = null;
+        }
+        $valeurs['logo'] = $nouveauLogo;
+
+        PortailConfig::enregistrer($valeurs);
+
+        if ($ancienLogo && $ancienLogo !== $nouveauLogo) {
+            Storage::disk('public')->delete($ancienLogo);
+        }
+
+        $domaineSaisi = strtolower(trim((string) ($d['portail_domaine'] ?? '')));
+        if ($domaineSaisi !== '') {
+            CyberSetting::setReseau('portail_domaine', $domaineSaisi);
+        }
+        CyberSetting::setReseau('portail_ip_serveur', filled($d['portail_ip_serveur'] ?? null) ? $d['portail_ip_serveur'] : null);
+        try { \App\Services\HostsService::assurer(ReseauService::domaineLocal()); } catch (\Throwable) {}
+
+        $routeurModifie = false;
+        if ($request->boolean('efface_routeur')) {
+            foreach (['mikrotik_host', 'mikrotik_port', 'mikrotik_user', 'mikrotik_password'] as $k) {
+                CyberSetting::setReseau($k, null);
+            }
+            $routeurModifie = true;
+        } else {
+            foreach (['mikrotik_host', 'mikrotik_port', 'mikrotik_user', 'mikrotik_password'] as $k) {
+                if (filled($d[$k] ?? null)) {
+                    CyberSetting::setReseau($k, (string) $d[$k]);
+                    $routeurModifie = true;
+                }
+            }
+        }
+
+        if ($routeurModifie) {
+            $this->oublierCachesRouteur();
+        }
+
+        $retour = redirect()->route('portail.admin')->with('onglet', $d['onglet'] ?? 'general');
+
+        if (!$diffuser) {
+            return $retour->with('success', 'Réglages enregistrés avec succès.');
+        }
+
+        $portServeur = (int) ($request->getPort() ?: 80);
+        $ipServeur   = $this->ipServeur(new MikroTikService());
+
+        $res = $this->synchroniserRouteurComplet($ipServeur, $portServeur, ReseauService::domaineLocal(), $redemarrer);
+
+        if (!$res['ok']) {
+            return $retour->with('error', 'Réglages enregistrés, mais PAS appliqués au routeur. ' . $res['message']);
+        }
+
+        $message = 'Réglages enregistrés. ' . $res['message'];
+        if (!empty($res['avertissements'])) {
+            $message .= ' Attention : ' . implode(' | ', $res['avertissements']);
+        }
+
+        return $retour->with('success', $message);
+    }
+
+    /**
+     * Synchronisation complète avec le routeur. Le résultat est celui des étapes RÉELLES :
+     * un seul échec critique (connexion refusée, redirection non écrite…) rend le résultat négatif.
+     *
+     * @return array{ok:bool, message:string, avertissements:string[]}
+     */
+    private function synchroniserRouteurComplet(?string $ipServeur, int $port, string $domaine, bool $redemarrer): array
+    {
+        $mt = new MikroTikService(['timeout' => 8.0]);
+
+        if (!$mt->estConfigure()) {
+            return ['ok' => true, 'message' => 'Aucun routeur configuré : rien à diffuser.', 'avertissements' => []];
+        }
+
+        try {
+            $res = $mt->appliquerPortailComplet($ipServeur, $port, $domaine, $redemarrer);
+        } catch (\Throwable $e) {
+            Log::error('PortailController::synchroniserRouteurComplet : ' . $e->getMessage());
+            $res = [
+                'ok'             => false,
+                'message'        => $e->getMessage(),
+                'etapes'         => [['nom' => 'Synchronisation', 'ok' => false, 'critique' => true, 'detail' => $e->getMessage()]],
+                'avertissements' => [],
+            ];
+        }
+
+        try {
+            CyberSetting::setReseau('portail_sync_ok', $res['ok'] ? '1' : '0');
+            CyberSetting::setReseau('portail_sync_at', now()->toIso8601String());
+            CyberSetting::setReseau('portail_sync_message', $res['message']);
+            CyberSetting::setReseau('portail_sync_detail', json_encode($res['etapes'] ?? [], JSON_UNESCAPED_UNICODE));
+            if ($res['ok']) {
+                CyberSetting::setReseau('portail_ip_synchronisee', $ipServeur);
+            }
+        } catch (\Throwable) {
+        }
+
+        if (!$res['ok']) {
+            Log::warning('Synchronisation routeur échouée : ' . $res['message']);
+        }
+
+        $this->oublierCachesRouteur();
+
+        return [
+            'ok'             => $res['ok'],
+            'message'        => $res['message'],
+            'avertissements' => $res['avertissements'] ?? [],
+        ];
+    }
+
+    private function regles(): array
+    {
+        $hex = ['required', 'regex:/^#[0-9a-fA-F]{6}$/'];
+
+        return [
+            'titre'               => 'required|string|max:120',
+            'titre_taille'        => 'required|integer|between:18,36',
+            'message'             => 'required|string|max:300',
+            'police'              => ['required', Rule::in(array_keys(PortailConfig::POLICES))],
+            'fond_type'           => 'required|in:gradient,solid',
+            'bouton_rayon'        => 'required|integer|between:0,99',
+            'titre_couleur'       => $hex,
+            'message_couleur'     => $hex,
+            'fond_couleur_1'      => $hex,
+            'fond_couleur_2'      => $hex,
+            'carte_couleur'       => $hex,
+            'carte_texte'         => $hex,
+            'bouton_fond'         => $hex,
+            'bouton_texte'        => $hex,
+            'accent_couleur'      => $hex,
+            'annonce_fond'        => $hex,
+            'annonce_texte_color' => $hex,
+            'annonce_active'      => 'nullable|in:0,1',
+            'annonce_texte'       => 'nullable|string|max:150',
+            'footer_texte'        => 'nullable|string|max:200',
+            'logo'                => 'nullable|image|mimes:png,jpg,jpeg,webp|max:2048',
+
+            'portail_domaine'     => ['nullable', 'string', 'max:100', 'regex:/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i'],
+            'portail_ip_serveur'  => ['nullable', 'ipv4'],
+            'mikrotik_host'       => ['nullable', 'ipv4'],
+            'mikrotik_port'       => 'nullable|integer|between:1,65535',
+            'mikrotik_user'       => 'nullable|string|max:64',
+            'mikrotik_password'   => 'nullable|string|max:128',
+            'efface_routeur'      => 'nullable|boolean',
+            'onglet'              => 'nullable|in:general,design,reseau',
+        ];
+    }
+
+    private function etatSynchro(?string $ipActuelle): array
+    {
+        $date = null;
+        try {
+            $at   = $this->reglage('portail_sync_at');
+            $date = $at ? Carbon::parse($at) : null;
+        } catch (\Throwable) {
+        }
+
+        $ipSync = $this->reglage('portail_ip_synchronisee');
+
+        $etapes = [];
+        $brut   = $this->reglage('portail_sync_detail');
+        if ($brut) {
+            $decode = json_decode($brut, true);
+            $etapes = is_array($decode) ? $decode : [];
+        }
+
+        return [
+            'jamais'          => $date === null,
+            'ok'              => $this->reglage('portail_sync_ok') === '1',
+            'il_y_a'          => $date?->locale('fr')->diffForHumans(),
+            'message'         => $this->reglage('portail_sync_message'),
+            'etapes'          => $etapes,
+            'ip_synchronisee' => $ipSync,
+            'ip_changee'      => ($ipSync && $ipActuelle && $ipSync !== $ipActuelle),
+        ];
+    }
+
+    private function ipServeur(MikroTikService $mt): ?string
+    {
+        $manuelle = $this->reglage('portail_ip_serveur');
+        if ($manuelle && ReseauService::valide($manuelle)) {
+            return $manuelle;
+        }
+
+        try {
+            $ip = $mt->detecterIpLocaleVersRouteur();
+            if ($ip && ReseauService::valide($ip)) {
+                return $ip;
+            }
+        } catch (\Throwable) {
+        }
+
+        return ReseauService::ipPrincipale();
+    }
+
+    // ------------------------------------------------------------------
+    // Pages publiques du portail (clients)
+    // ------------------------------------------------------------------
+
+    private function macValide(?string $mac): ?string
+    {
+        if (!$mac) return null;
+        $mac = strtoupper(str_replace('-', ':', trim($mac)));
+        return preg_match('/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/', $mac) ? $mac : null;
+    }
+
+    private function traduireErreur(?string $brut): ?string
+    {
+        if (!$brut) return null;
+        return match (true) {
+            (bool) preg_match('/invalid (username|password)/i', $brut) => 'Identifiant ou mot de passe incorrect.',
+            (bool) preg_match('/(uptime|time) limit/i', $brut)         => 'Le temps accordé à ce ticket est épuisé.',
+            (bool) preg_match('/(bytes|data|traffic) limit/i', $brut)  => 'Le quota de données de ce ticket est épuisé.',
+            (bool) preg_match('/already|simultaneous|active/i', $brut) => 'Ce compte est déjà utilisé sur un autre appareil.',
+            (bool) preg_match('/disabled/i', $brut)                    => 'Ce compte est désactivé. Veuillez voir la caisse.',
+            default => 'Connexion refusée. Vérifiez vos identifiants.',
+        };
+    }
+
+    private function lienLoginAutorise(string $url): bool
+    {
+        $p = parse_url($url);
+        if (!$p || !in_array($p['scheme'] ?? '', ['http', 'https'], true) || empty($p['host'])) {
+            return false;
+        }
+
+        $hote = $p['host'];
+
+        if (filter_var($hote, FILTER_VALIDATE_IP)) {
+            return !filter_var($hote, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+        }
+
+        // Nom local : sans point, en .local / .lan, ou le nom d'accès choisi par le gérant
+        return !str_contains($hote, '.')
+            || (bool) preg_match('/\.(local|lan)$/i', $hote)
+            || strcasecmp($hote, ReseauService::domaineLocal()) === 0;
+    }
+
+    public function login(Request $request)
+    {
+        $hote     = $this->reglage('mikrotik_host');
+        $loginUrl = $hote ? "http://{$hote}/login" : url('/portail');
+        $lien     = $request->query('link-login-only');
+
+        if (is_string($lien) && $this->lienLoginAutorise($lien)) {
+            $loginUrl = $lien;
+        }
+
+        $mac = $this->macValide($request->query('mac'));
+        $dst = url(route('portail.dashboard', array_filter(['mac' => $mac]), false));
+
+        $tarif = null;
+        try {
+            $tarif = $this->tarifService->tarifWifi();
+        } catch (\Throwable) {
+        }
+        $config = PortailConfig::charger();
+
+        return response()->view('portail.login', [
+            'config'        => $config,
+            'logo'          => $config['logo'] ? Storage::url($config['logo']) : null,
+            'login_url'     => $loginUrl,
+            'dst'           => $dst,
+            'erreur'        => $this->traduireErreur($request->query('error')),
+            'tarif_minute'  => $tarif?->montant_par_minute,
+            'tarif_minimum' => $tarif?->montant_minimum,
+        ])->header('Cache-Control', 'no-store, max-age=0');
+    }
+
+    public function dashboard(Request $request)
+    {
+        $mac = $this->macValide($request->query('mac'));
+
+        $tarif = null;
+        try {
+            $tarif = $this->tarifService->tarifWifi();
+        } catch (\Throwable) {
+        }
+        $config = PortailConfig::charger();
+
+        return response()->view('portail.dashboard', [
+            'mac'           => $mac,
+            'mikrotik_ip'   => $this->reglage('mikrotik_host'),
+            'config'        => $config,
+            'logo'          => $config['logo'] ? Storage::url($config['logo']) : null,
+            'tarif_minute'  => $tarif?->montant_par_minute ?? 20,
+            'tarif_minimum' => $tarif?->montant_minimum ?? 300,
+        ])->header('Cache-Control', 'no-store, max-age=0');
+    }
+
+    public function apiStats(Request $request): JsonResponse
+    {
+        $macNorm = $this->macValide($request->query('mac'));
+        $ip = $request->ip();
+
+        $session = Session::query()
+            ->where('type_session', 'wifi')
+            ->where(function ($q) use ($macNorm, $ip) {
+                if ($macNorm) {
+                    $q->where('client_mac', $macNorm);
+                } else {
+                    $q->where('client_ip', $ip);
+                }
+            })
+            ->orderByDesc('id')
+            ->first();
+
+        $tarif   = $session?->tarif ?: $this->tarifService->tarifWifi();
+        $parMin  = max(1, (int) ($tarif->montant_par_minute ?? 20));
+        $minimum = (int) ($tarif->montant_minimum ?? 300);
+
+        if (!$session) {
+            try {
+                $filtre = $macNorm ? ['mac-address' => $macNorm] : ['address' => $ip];
+                $active = Cache::remember("mt_active_{$macNorm}_{$ip}", 2, function () use ($filtre) {
+                    return $this->mikroTik->queryFiltered('/ip/hotspot/active/print', $filtre)[0] ?? null;
+                });
+
+                if (!$active) {
+                    return response()->json(['connected' => false, 'terminee' => false])->header('Cache-Control', 'no-store');
+                }
+
+                $sec     = $this->parseUptime($active['uptime'] ?? '0s');
+                $min     = intdiv($sec, 60);
+                $montant = $tarif ? $this->tarifService->montantPourMinutes($min, $tarif) : max($min * $parMin, $minimum);
+
+                return response()->json([
+                    'connected'        => true,
+                    'en_pause'         => false,
+                    'terminee'         => false,
+                    'uptime'           => $sec,
+                    'bytes_down'       => (int) ($active['bytes-out'] ?? 0),
+                    'bytes_up'         => (int) ($active['bytes-in'] ?? 0),
+                    'montant'          => $montant,
+                    'minimum_applique' => ($min * $parMin) < $minimum,
+                    'tarif_minute'     => $parMin,
+                    'tarif_minimum'    => $minimum,
+                ])->header('Cache-Control', 'no-store');
+            } catch (\Throwable) {
+                return response()->json(['error' => 'Routeur injoignable'], 503)->header('Cache-Control', 'no-store');
+            }
+        }
+
+        $secondes = $session->secondesConsommees();
+        $minutes  = intdiv($secondes, 60);
+        $montant  = $tarif ? $this->tarifService->montantPourMinutes($minutes, $tarif) : max($minutes * $parMin, $minimum);
+
+        return response()->json([
+            'connected'        => $session->estConnecte(),
+            'en_pause'         => $session->estEnPause() || $session->estDeconnecte(),
+            'terminee'         => $session->estTermine(),
+            'uptime'           => $secondes,
+            'bytes_down'       => (int) $session->volume_entree,
+            'bytes_up'         => (int) $session->volume_sortie,
+            'montant'          => $montant,
+            'minimum_applique' => $minimum > 0 && ($minutes * $parMin) < $minimum,
+            'tarif_minute'     => $parMin,
+            'tarif_minimum'    => $minimum,
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    private function parseUptime(string $uptime): int
+    {
+        $t = 0;
+        if (preg_match('/(\d+)w/', $uptime, $m)) $t += (int) $m[1] * 604800;
+        if (preg_match('/(\d+)d/', $uptime, $m)) $t += (int) $m[1] * 86400;
+        if (preg_match('/(\d+)h/', $uptime, $m)) $t += (int) $m[1] * 3600;
+        if (preg_match('/(\d+)m(?!s)/', $uptime, $m)) $t += (int) $m[1] * 60;
+        if (preg_match('/(\d+)s/', $uptime, $m)) $t += (int) $m[1];
+        return $t;
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/PortailConfig.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services;
+
+use App\Models\PortailParametre;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Réglages du portail captif : valeurs par défaut, lecture « nettoyée », écriture groupée.
+ * Source unique pour l'administration, la page de connexion et le tableau de bord client.
+ */
+final class PortailConfig
+{
+    /**
+     * Aucun nom de portail n'est figé dans le code (Règle 1) : tant que le gérant n'en a pas choisi un,
+     * PortailSynchroniseur en génère un à partir de l'identité du serveur et le mémorise.
+     */
+    public const DOMAINE_DEFAUT = '';
+
+    /**
+     * Polices proposées : pile CSS => libellé.
+     * Uniquement des polices déjà présentes sur les appareils : avant connexion,
+     * le téléphone n'a pas Internet et ne peut rien télécharger.
+     */
+    public const POLICES = [
+        'Inter, system-ui, sans-serif'                        => 'Moderne (recommandée)',
+        'Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif' => 'Classique',
+        'Verdana, Tahoma, sans-serif'                         => 'Large et très lisible',
+        'Georgia, Times New Roman, serif'                     => 'Élégante',
+    ];
+
+    /** Tous les réglages enregistrés dans portail_parametres, sauf le logo (géré à part). */
+    public const CHAMPS = [
+        'titre', 'titre_taille', 'titre_couleur', 'message', 'message_couleur', 'police',
+        'fond_type', 'fond_couleur_1', 'fond_couleur_2', 'carte_couleur', 'carte_texte',
+        'bouton_fond', 'bouton_texte', 'bouton_rayon', 'accent_couleur',
+        'annonce_active', 'annonce_texte', 'annonce_fond', 'annonce_texte_color', 'footer_texte',
+    ];
+
+    private const COULEURS = [
+        'titre_couleur', 'message_couleur', 'fond_couleur_1', 'fond_couleur_2', 'carte_couleur',
+        'carte_texte', 'bouton_fond', 'bouton_texte', 'accent_couleur', 'annonce_fond', 'annonce_texte_color',
+    ];
+
+    public static function defauts(): array
+    {
+        return [
+            'titre'               => 'Bienvenue au Cybercafé',
+            'titre_taille'        => '26',
+            'titre_couleur'       => '#ffffff',
+            'message'             => 'Veuillez vous connecter avec vos identifiants pour accéder à Internet.',
+            'message_couleur'     => '#b9d3d4',
+            'police'              => array_key_first(self::POLICES),
+            'fond_type'           => 'gradient',
+            'fond_couleur_1'      => '#0b1f24',
+            'fond_couleur_2'      => '#1b5c63',
+            'carte_couleur'       => '#f4f7f6',
+            'carte_texte'         => '#10262b',
+            'bouton_fond'         => '#ffb020',
+            'bouton_texte'        => '#2b1c00',
+            'bouton_rayon'        => '16',
+            'accent_couleur'      => '#3dd6d0',
+            'annonce_active'      => '0',
+            'annonce_texte'       => 'Profitez d\'une connexion haut débit stable et sécurisée !',
+            'annonce_fond'        => '#ffb020',
+            'annonce_texte_color' => '#2b1c00',
+            'footer_texte'        => 'Demandez votre ticket d\'accès ou votre recharge à la caisse.',
+            'logo'                => null,
+        ];
+    }
+
+    /** Réglages prêts à afficher : une seule requête, valeurs invalides remplacées par les valeurs par défaut. */
+    public static function charger(): array
+    {
+        $defauts = self::defauts();
+
+        try {
+            $lignes = PortailParametre::query()->pluck('valeur', 'cle')->all();
+        } catch (\Throwable) {
+            $lignes = [];
+        }
+
+        $c = [];
+        foreach ($defauts as $cle => $defaut) {
+            $c[$cle] = array_key_exists($cle, $lignes) ? $lignes[$cle] : $defaut;
+        }
+
+        foreach (self::COULEURS as $k) {
+            if (!is_string($c[$k]) || !preg_match('/^#[0-9a-fA-F]{6}$/', $c[$k])) {
+                $c[$k] = $defauts[$k];
+            }
+        }
+        foreach (['titre', 'message'] as $k) {
+            if (!filled($c[$k])) {
+                $c[$k] = $defauts[$k];
+            }
+        }
+        foreach (['annonce_texte', 'footer_texte'] as $k) {
+            $c[$k] = (string) ($c[$k] ?? '');
+        }
+
+        $c['titre_taille'] = max(18, min(36, (int) $c['titre_taille']));
+        $c['bouton_rayon'] = max(0, min(99, (int) $c['bouton_rayon']));
+        if (!is_string($c['police']) || !isset(self::POLICES[$c['police']])) {
+            $c['police'] = $defauts['police'];
+        }
+        if (!in_array($c['fond_type'], ['gradient', 'solid'], true)) {
+            $c['fond_type'] = 'gradient';
+        }
+        $c['annonce_active'] = (string) $c['annonce_active'] === '1' ? '1' : '0';
+        $c['logo'] = filled($c['logo']) ? $c['logo'] : null;
+
+        return $c;
+    }
+
+    /** Écrit plusieurs réglages en une seule requête. */
+    public static function enregistrer(array $valeurs): void
+    {
+        $now  = now();
+        $rows = [];
+        foreach ($valeurs as $cle => $valeur) {
+            $rows[] = ['cle' => $cle, 'valeur' => $valeur, 'created_at' => $now, 'updated_at' => $now];
+        }
+
+        DB::table('portail_parametres')->upsert($rows, ['cle'], ['valeur', 'updated_at']);
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/PortailSynchroniseur.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services;
+
+use App\Models\CyberSetting;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use RuntimeException;
+
+/**
+ * Réconciliation du routeur : calcule l'état désiré (adresses, port réel, nom de domaine),
+ * l'applique au MikroTik et pousse automatiquement tous les vouchers en attente (Règles 2 & 4).
+ */
+final class PortailSynchroniseur
+{
+    private const VALIDITE_SECONDES = 900;
+    private const PAUSE_APRES_ECHEC_SECONDES = 60;
+
+    private MikroTikService $mt;
+
+    public function __construct(?MikroTikService $mt = null)
+    {
+        $this->mt = $mt ?? new MikroTikService();
+    }
+
+    public function etatDesire(): array
+    {
+        $port   = CarnetServeur::portHttp();
+        $forcee = (string) CyberSetting::reseau('portail_ip_serveur');
+
+        $face = null;
+        if ($forcee !== '' && ReseauService::valide($forcee)) {
+            $face = $forcee;
+        } else {
+            try {
+                $face = $this->mt->detecterIpLocaleVersRouteur();
+            } catch (\Throwable) {
+            }
+        }
+
+        $ips   = CarnetServeur::adresses($face);
+        $bases = CarnetServeur::urls($port, $face);
+
+        return [
+            'port'    => $port,
+            'face'    => $face,
+            'ips'     => $ips,
+            'bases'   => $bases,
+            'domaine' => $this->domaine(),
+            'url'     => ($bases[0] ?? '') . '/portail',
+        ];
+    }
+
+    public function reconcilier(bool $force = false): array
+    {
+        if (!$this->mt->estConfigure()) {
+            return $this->resultat('ignore', true, 'Aucun routeur configuré.');
+        }
+
+        if (!$force && $this->enPauseApresEchec()) {
+            return $this->resultat('attente', true, 'Nouvel essai dans quelques instants.');
+        }
+
+        $e = $this->etatDesire();
+
+        if ($e['bases'] === []) {
+            return $this->noter(false, null, 'Aucune adresse réseau utilisable.');
+        }
+
+        $hash = sha1(json_encode([$e['bases'], $e['domaine'], $e['face']]));
+
+        if (!$force
+            && CyberSetting::reseau('portail_etat_hash') === $hash
+            && CyberSetting::reseau('portail_sync_ok') === '1'
+            && $this->etatRecent()) {
+            return $this->resultat('aucune', true, 'Routeur déjà à jour.');
+        }
+
+        try {
+            $this->mt->enSession(function (MikroTikService $mt) use ($e) {
+                $mt->synchroniserWalledGarden($e['ips'], (string) $e['port']);
+                $mt->verifierEtAjusterDhcpDns();
+                $mt->configurerDnsLocal($e['domaine'], $e['face'] ?? $e['ips'][0]);
+
+                if (!$mt->installerRedirectionHotspot($e['url'], $e['bases'])) {
+                    throw new RuntimeException('Le fichier de redirection n\'a pas pu être écrit sur le routeur.');
+                }
+
+                $mt->viderCacheDns();
+            });
+
+            // Règle 4 : Dès que le routeur répond, pousser tous les vouchers créés en attente
+            try {
+                app(VoucherService::class)->synchroniserVouchersEnAttente(100);
+            } catch (\Throwable $eSync) {
+                Log::warning('Rattrapage vouchers MikroTik : ' . $eSync->getMessage());
+            }
+
+        } catch (\Throwable $ex) {
+            Log::warning('Portail : réconciliation échouée', ['error' => $ex->getMessage()]);
+            return $this->noter(false, null, $this->messageRouteur($ex));
+        }
+
+        CyberSetting::setReseau('portail_etat_hash', $hash);
+        CyberSetting::setReseau('portail_etat_at', now()->toIso8601String());
+
+        $message = 'Routeur synchronisé : ' . count($e['bases']) . ' adresse(s) déclarée(s). Les vouchers en attente sont synchronisés.';
+
+        return $this->noter(true, $e['face'] ?? $e['ips'][0], $message, 'appliquee');
+    }
+
+    private function domaine(): string
+    {
+        $d = strtolower(trim((string) CyberSetting::reseau('portail_domaine', '')));
+        if ($d !== '') {
+            return $d;
+        }
+
+        $id    = (string) CyberSetting::query()->where('cle', 'serveur_id')->value('valeur');
+        $court = substr((string) preg_replace('/[^a-z0-9]/i', '', $id), 0, 6) ?: bin2hex(random_bytes(3));
+
+        $d = strtolower('portail-' . $court . '.lan');
+        CyberSetting::setReseau('portail_domaine', $d);
+
+        return $d;
+    }
+
+    private function etatRecent(): bool
+    {
+        try {
+            $at = CyberSetting::reseau('portail_etat_at');
+            return $at && Carbon::parse($at)->diffInSeconds(now(), true) < self::VALIDITE_SECONDES;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function enPauseApresEchec(): bool
+    {
+        try {
+            if (CyberSetting::reseau('portail_sync_ok') !== '0') {
+                return false;
+            }
+            $at = CyberSetting::reseau('portail_sync_at');
+            return $at && Carbon::parse($at)->diffInSeconds(now(), true) < self::PAUSE_APRES_ECHEC_SECONDES;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function noter(bool $ok, ?string $ip, string $message, string $actionOk = 'appliquee'): array
+    {
+        CyberSetting::setReseau('portail_sync_at', now()->toIso8601String());
+        CyberSetting::setReseau('portail_sync_ok', $ok ? '1' : '0');
+        CyberSetting::setReseau('portail_sync_message', $ok ? null : mb_substr($message, 0, 250));
+
+        if ($ok) {
+            CyberSetting::setReseau('portail_derive_depuis', null);
+            if ($ip) {
+                CyberSetting::setReseau('portail_ip_synchronisee', $ip);
+            }
+        } elseif (!CyberSetting::reseau('portail_derive_depuis')) {
+            CyberSetting::setReseau('portail_derive_depuis', now()->toIso8601String());
+        }
+
+        Cache::forget('mikrotik.statut');
+        Cache::forget('wifi_sync_etat_routeur');
+        Cache::forget('wifi_sync_derniere_tentative');
+
+        return $this->resultat($ok ? $actionOk : 'echec', $ok, $message);
+    }
+
+    private function resultat(string $action, bool $ok, string $message): array
+    {
+        return ['action' => $action, 'ok' => $ok, 'message' => $message];
+    }
+
+    private function messageRouteur(\Throwable $e): string
+    {
+        $brut = $e->getMessage();
+
+        return match (true) {
+            (bool) preg_match('/impossible|timeout|ferm|refused/i', $brut)
+                => 'Le routeur ne répond pas sur son port API 8728. Vérifiez l\'adresse configurée dans l\'onglet Réseau.',
+            (bool) preg_match('/cannot log in|invalid user|login/i', $brut)
+                => 'Le routeur refuse l\'identifiant ou le mot de passe (onglet Réseau, « Accès au routeur »).',
+            default => 'Le routeur a refusé la commande : ' . mb_substr($brut, 0, 160),
+        };
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Models/PortailParametre.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class PortailParametre extends Model
+{
+    protected $table = 'portail_parametres';
+    protected $fillable = ['cle', 'valeur'];
+
+    public static function get($cle, $defaut = null)
+    {
+        $param = self::where('cle', $cle)->first();
+        return $param ? $param->valeur : $defaut;
+    }
+
+    public static function set($cle, $valeur)
+    {
+        self::updateOrCreate(['cle' => $cle], ['valeur' => $valeur]);
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : resources/views/portail/login.blade.php
+------------------------------------------------------------------------------------------
+@php
+    $c = $config;
+    $fond = $c['fond_type'] === 'gradient'
+        ? 'radial-gradient(120% 90% at 50% 0, ' . $c['fond_couleur_2'] . ' 0, transparent 70%), ' . $c['fond_couleur_1']
+        : $c['fond_couleur_1'];
+@endphp
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="{{ $c['fond_couleur_1'] }}">
+<title>Connexion Wi-Fi</title>
+{{-- CSS inline : aucune requête externe, car avant connexion le client n'a pas Internet (seul le walled garden répond). --}}
+<style>
+:root{--f1:{{ $c['fond_couleur_1'] }};--carte:{{ $c['carte_couleur'] }};--carte-txt:{{ $c['carte_texte'] }};--accent:{{ $c['accent_couleur'] }};--bouton:{{ $c['bouton_fond'] }};--bouton-txt:{{ $c['bouton_texte'] }};--titre:{{ $c['titre_couleur'] }};--msg:{{ $c['message_couleur'] }};--rayon:{{ (int) $c['bouton_rayon'] }}px;--titre-t:{{ (int) $c['titre_taille'] }}px;--err:#b3261e}
+*{box-sizing:border-box;margin:0}
+body{font-family:{{ $c['police'] }};background:{{ $fond }};background-color:var(--f1);color:var(--carte-txt);min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;-webkit-text-size-adjust:100%}
+.page{flex:1;display:flex;flex-direction:column}
+.hero{padding:max(2rem,env(safe-area-inset-top)) 1.5rem 5rem;text-align:center}
+.logo{width:76px;height:76px;margin:0 auto 1rem;border-radius:22px;background:#fff;display:grid;place-items:center;padding:10px;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.logo img{max-width:100%;max-height:100%;object-fit:contain}
+.logo svg{width:38px;height:38px;color:#334155}
+h1{font-size:var(--titre-t);line-height:1.2;font-weight:700;letter-spacing:-.01em;color:var(--titre)}
+.hero p{margin:.55rem auto 0;max-width:32ch;color:var(--msg);font-size:.95rem;line-height:1.45}
+main{flex:1;background:var(--carte);color:var(--carte-txt);border-radius:28px 28px 0 0;margin-top:-3rem;padding:1.6rem 1.25rem calc(1.5rem + env(safe-area-inset-bottom))}
+.wrap{max-width:380px;margin:0 auto}
+.annonce{margin-bottom:1.1rem;padding:.7rem .9rem;border-radius:14px;text-align:center;font-size:.85rem;font-weight:700;line-height:1.35}
+.erreur{display:flex;gap:.6rem;align-items:flex-start;background:#fdecea;color:var(--err);border:1px solid #f5c6c2;border-radius:14px;padding:.8rem .9rem;font-size:.9rem;line-height:1.35;margin-bottom:1.1rem}
+.erreur svg{flex:none;width:20px;height:20px;margin-top:1px}
+label{display:block;font-size:.85rem;font-weight:600;opacity:.65;margin:0 0 .35rem .15rem}
+.champ{position:relative;margin-bottom:1rem}
+input{width:100%;height:54px;border:1.5px solid #cfdcdc;border-radius:14px;background:#fff;padding:0 1rem;font:inherit;font-size:16px;color:#10262b;outline:0;transition:border-color .15s,box-shadow .15s}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+#mdp{padding-right:3.2rem}
+.oeil{position:absolute;right:.35rem;bottom:.35rem;width:44px;height:44px;border:0;background:none;color:#5d7377;border-radius:12px;display:grid;place-items:center;cursor:pointer}
+.oeil:focus-visible,.btn:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.oeil svg{width:22px;height:22px}
+.btn{width:100%;height:56px;margin-top:.4rem;border:0;border-radius:var(--rayon);background:var(--bouton);color:var(--bouton-txt);font:inherit;font-size:1.05rem;font-weight:700;display:flex;align-items:center;justify-content:center;gap:.6rem;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.2);transition:transform .1s,filter .15s}
+.btn:active{transform:scale(.98)}
+.btn[disabled]{filter:saturate(.7) brightness(.95);cursor:wait}
+.spin{display:none;width:20px;height:20px;border:3px solid rgba(127,127,127,.35);border-top-color:currentColor;border-radius:50%;animation:t .7s linear infinite}
+.btn[disabled] .spin{display:block}
+@keyframes t{to{transform:rotate(360deg)}}
+.aide{margin-top:1.4rem;text-align:center;font-size:.88rem;opacity:.8;line-height:1.5}
+.tarif{display:inline-block;margin-top:.5rem;background:rgba(0,0,0,.08);border-radius:999px;padding:.35rem .85rem;font-size:.82rem;font-weight:600}
+@media (prefers-reduced-motion:reduce){*{animation-duration:2s!important;transition:none!important}}
+@media (min-width:640px){body{justify-content:center;align-items:center;padding:2rem}.page{flex:none;width:100%;max-width:440px}main{flex:none;border-radius:28px}}
+</style>
+</head>
+<body>
+<div class="page">
+<header class="hero">
+    <div class="logo">
+        @if($logo)
+            <img src="{{ $logo }}" alt="">
+        @else
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 8.8a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>
+        @endif
+    </div>
+    <h1>{{ $c['titre'] }}</h1>
+    <p>{{ $c['message'] }}</p>
+</header>
+
+<main>
+<div class="wrap">
+    @if($c['annonce_active'] === '1' && $c['annonce_texte'] !== '')
+        <div class="annonce" style="background:{{ $c['annonce_fond'] }};color:{{ $c['annonce_texte_color'] }}">{{ $c['annonce_texte'] }}</div>
+    @endif
+
+    @if(!empty($erreur))
+        <div class="erreur" role="alert">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16h.01"/></svg>
+            <span>{{ $erreur }}</span>
+        </div>
+    @endif
+
+    <form id="f" action="{{ $login_url }}" method="POST" autocomplete="on">
+        <input type="hidden" name="dst" value="{{ $dst }}">
+        <input type="hidden" name="popup" value="true">
+
+        <div class="champ">
+            <label for="u">Identifiant</label>
+            <input id="u" type="text" name="username" required autofocus autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" placeholder="Ex : cm-4821">
+        </div>
+
+        <div class="champ">
+            <label for="mdp">Mot de passe</label>
+            <input id="mdp" type="password" name="password" required autocomplete="current-password" autocapitalize="off" placeholder="Votre mot de passe">
+            <button type="button" class="oeil" id="oeil" aria-label="Afficher le mot de passe">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+        </div>
+
+        <button class="btn" id="go" type="submit">
+            <span class="spin" aria-hidden="true"></span>
+            <span id="lbl">Se connecter</span>
+        </button>
+    </form>
+
+    <p class="aide">
+        {{ $c['footer_texte'] }}
+        @if(!empty($tarif_minute))
+            @if($c['footer_texte'] !== '')<br>@endif
+            <span class="tarif">{{ $tarif_minute }} Ar/min · minimum {{ $tarif_minimum }} Ar</span>
+        @endif
+    </p>
+</div>
+</main>
+</div>
+
+<script>
+(function(){
+    var f=document.getElementById('f'),b=document.getElementById('go'),l=document.getElementById('lbl'),
+        m=document.getElementById('mdp'),o=document.getElementById('oeil');
+    o.addEventListener('click',function(){
+        var v=m.type==='password';
+        m.type=v?'text':'password';
+        o.setAttribute('aria-label',v?'Masquer le mot de passe':'Afficher le mot de passe');
+    });
+    f.addEventListener('submit',function(){
+        b.disabled=true;l.textContent='Connexion…';
+        // Filet de sécurité : si le routeur ne répond pas, on réactive le bouton.
+        setTimeout(function(){b.disabled=false;l.textContent='Se connecter';},15000);
+    });
+    // Retour arrière / cache de page (bfcache) : on remet le bouton à neuf.
+    window.addEventListener('pageshow',function(){b.disabled=false;l.textContent='Se connecter';});
+})();
+</script>
+</body>
+</html>
+
+
+------------------------------------------------------------------------------------------
+FICHIER : resources/views/portail/dashboard.blade.php
+------------------------------------------------------------------------------------------
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="{{ $config['fond_couleur_1'] ?? '#0b1f24' }}">
+<title>Mon espace Wi-Fi</title>
+<style>
+:root{
+    --bg-1: {{ $config['fond_couleur_1'] ?? '#0b1f24' }};
+    --bg-2: {{ $config['fond_couleur_2'] ?? '#1b5c63' }};
+    --onde: {{ $config['accent_couleur'] ?? '#3dd6d0' }};
+    --ambre: {{ $config['bouton_fond'] ?? '#ffb020' }};
+    --txt: #ffffff;
+    --sub: #94a3b8;
+    --card-bg: rgba(255, 255, 255, 0.07);
+    --card-border: rgba(255, 255, 255, 0.12);
+    --font-family: {{ $config['police'] ?? 'system-ui, sans-serif' }};
+}
+*{box-sizing:border-box;margin:0}
+body{
+    font-family: var(--font-family);
+    color: var(--txt);
+    min-height: 100vh;
+    min-height: 100dvh;
+    background: radial-gradient(100% 60% at 50% 0, var(--bg-2) 0, transparent 75%), var(--bg-1);
+    padding: 1.5rem 1rem;
+}
+.wrap{max-width:440px;margin:0 auto;display:grid;gap:.9rem}
+.top{display:flex;align-items:center;gap:.8rem}
+.top img{width:44px;height:44px;border-radius:12px;background:#fff;object-fit:contain;padding:4px;box-shadow:0 4px 12px rgba(0,0,0,.25)}
+.top b{font-size:1.1rem;font-weight:700;flex:1}
+.pill{display:inline-flex;align-items:center;gap:.45rem;font-size:.8rem;font-weight:600;padding:.4rem .85rem;border-radius:999px;transition:all .2s ease}
+.pill.on{background:rgba(61,214,208,.15);color:var(--onde);border:1px solid rgba(61,214,208,.4)}
+.pill.pause{background:rgba(255,176,32,.15);color:var(--ambre);border:1px solid rgba(255,176,32,.4)}
+.pill.off{background:rgba(255,255,255,.08);color:var(--sub);border:1px solid rgba(255,255,255,.15)}
+.pill i{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+
+.card{background:var(--card-bg);border:1px solid var(--card-border);border-radius:24px;padding:1.3rem;backdrop-filter:blur(8px)}
+.lbl{font-size:.85rem;color:var(--sub);font-weight:500}
+.temps{font-size:clamp(2.8rem,14vw,3.6rem);font-weight:750;font-variant-numeric:tabular-nums;line-height:1.1;margin-top:.25rem;font-family:monospace}
+.montant{font-size:clamp(2rem,10vw,2.5rem);font-weight:800;color:var(--ambre);font-variant-numeric:tabular-nums;line-height:1.1}
+.note{font-size:.78rem;color:var(--sub);margin-top:.35rem}
+.row{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.45rem;font-size:.88rem}
+.bar{height:8px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:99px;transition:width .6s ease}
+.down{color:var(--onde)}.down+.bar i{background:var(--onde)}
+.up{color:#a78bfa}.up+.bar i{background:#a78bfa}
+.total{display:flex;justify-content:space-between;margin-top:1.1rem;padding-top:.85rem;border-top:1px solid rgba(255,255,255,.1);font-size:.85rem;color:var(--sub)}
+
+.warn{background:rgba(255,176,32,.15);border:1px solid rgba(255,176,32,.35);color:#ffd88a;border-radius:14px;padding:.75rem 1rem;font-size:.85rem;display:none;text-align:center}
+.fin{position:fixed;inset:0;display:none;place-items:center;background:rgba(11,31,36,.96);text-align:center;z-index:50;padding:1.5rem}
+.fin-box{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:24px;padding:2rem;max-width:360px;width:100%}
+</style>
+</head>
+<body>
+<div class="wrap">
+    <div class="top">
+        @if($logo)<img src="{{ $logo }}" alt="Logo">@endif
+        <b>{{ $config['titre'] ?? 'Mon espace Wi-Fi' }}</b>
+        <span class="pill off" id="pill"><i></i><span id="pilltxt">Connexion…</span></span>
+    </div>
+
+    <div class="warn" id="warn">Synchronisation temporairement ralentie…</div>
+
+    <section class="card">
+        <div class="lbl" id="lbl-temps">Temps de connexion</div>
+        <div class="temps" id="temps">00:00:00</div>
+    </section>
+
+    <section class="card">
+        <div class="lbl">Montant à payer</div>
+        <div class="montant" id="montant">-- Ar</div>
+        <div class="note" id="note">Calcul en temps réel.</div>
+    </section>
+
+    <section class="card">
+        <div class="row"><span class="lbl">Reçu (↓)</span><b class="down" id="vdown">0 o/s</b></div>
+        <div class="bar"><i id="bdown"></i></div>
+        <div class="row" style="margin-top:1rem"><span class="lbl">Envoyé (↑)</span><b class="up" id="vup">0 o/s</b></div>
+        <div class="bar"><i id="bup"></i></div>
+        <div class="total"><span>Volume total utilisé</span><b id="total">0 o</b></div>
+    </section>
+</div>
+
+<div class="fin" id="fin">
+    <div class="fin-box">
+        <h2 style="font-size:1.4rem;font-weight:700;margin-bottom:.5rem">Session terminée</h2>
+        <p style="color:var(--sub);margin-bottom:1.5rem;font-size:.92rem">Votre session est arrêtée. Veuillez régler votre solde au comptoir.</p>
+        <a href="/portail" style="display:inline-block;background:var(--ambre);color:#2b1c00;padding:.85rem 1.6rem;text-decoration:none;border-radius:14px;font-weight:750;">Se reconnecter</a>
+    </div>
+</div>
+
+<script>
+(function(){
+    var MAC = @json($mac);
+
+    var POLL_MS    = 2500;
+    var TIMEOUT_MS = 6000;
+    var SMOOTH     = 0.35;
+
+    var $ = function(id){ return document.getElementById(id); };
+    var p2 = function(n){ return n < 10 ? '0' + n : '' + n; };
+
+    var S = {
+        uptime: 0,
+        recuAt: 0,
+        running: false, // Vrai UNIQUEMENT si le chrono doit avancer
+        prevDown: 0,
+        prevUp: 0,
+        prevT: 0,
+        vDown: 0,
+        vUp: 0,
+        fails: 0,
+        busy: false
+    };
+
+    function fmtTemps(s){
+        s = Math.max(0, Math.floor(s));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var sec = s % 60;
+        return p2(h) + ':' + p2(m) + ':' + p2(sec);
+    }
+
+    function fmtOctets(b){
+        if (b < 1024) return Math.round(b) + ' o';
+        var u = ['Ko', 'Mo', 'Go'], i = -1;
+        do { b /= 1024; i++; } while (b >= 1024 && i < 2);
+        return b.toFixed(1) + ' ' + u[i];
+    }
+
+    function setStatut(type, texte){
+        var el = $('pill');
+        el.className = 'pill ' + type;
+        $('pilltxt').textContent = texte;
+    }
+
+    // Le chrono avance localement SEULEMENT si running === true
+    function tick(){
+        if (!S.running) return;
+        var diff = Math.floor((Date.now() - S.recuAt) / 1000);
+        $('temps').textContent = fmtTemps(S.uptime + diff);
+    }
+
+    function updateData(d){
+        S.fails = 0;
+        $('warn').style.display = 'none';
+
+        // 1. Session définitivement clôturée
+        if (d.terminee) {
+            S.running = false;
+            $('fin').style.display = 'grid';
+            setStatut('off', 'Terminée');
+            return;
+        }
+
+        // 2. Client déconnecté ou en pause -> LE CHRONO SE FIGE
+        if (!d.connected || d.en_pause) {
+            S.running = false;
+            S.uptime = d.uptime || S.uptime;
+            $('temps').textContent = fmtTemps(S.uptime);
+            $('lbl-temps').textContent = 'Temps (En pause / Déconnecté)';
+            setStatut('pause', 'En pause');
+            $('montant').textContent = (d.montant || 0).toLocaleString('fr-FR') + ' Ar';
+            $('vdown').textContent = '0 o/s';
+            $('vup').textContent = '0 o/s';
+            $('bdown').style.width = '0%';
+            $('bup').style.width = '0%';
+            return;
+        }
+
+        // 3. Client actif en ligne
+        $('lbl-temps').textContent = 'Temps de connexion';
+        setStatut('on', 'En ligne');
+
+        var now = Date.now();
+        if (S.prevT > 0 && d.bytes_down >= S.prevDown && d.bytes_up >= S.prevUp) {
+            var dt = (now - S.prevT) / 1000;
+            if (dt > 0.3) {
+                var instDown = (d.bytes_down - S.prevDown) / dt;
+                var instUp = (d.bytes_up - S.prevUp) / dt;
+                S.vDown = SMOOTH * S.vDown + (1 - SMOOTH) * instDown;
+                S.vUp = SMOOTH * S.vUp + (1 - SMOOTH) * instUp;
+            }
+        }
+
+        S.prevDown = d.bytes_down;
+        S.prevUp = d.bytes_up;
+        S.prevT = now;
+
+        S.uptime = d.uptime;
+        S.recuAt = now;
+        S.running = true;
+
+        $('temps').textContent = fmtTemps(S.uptime);
+        $('montant').textContent = d.montant.toLocaleString('fr-FR') + ' Ar';
+        $('note').textContent = d.minimum_applique
+            ? 'Minimum de ' + d.tarif_minimum + ' Ar, puis ' + d.tarif_minute + ' Ar/min.'
+            : 'Tarif calculé : ' + d.tarif_minute + ' Ar/min.';
+
+        $('vdown').textContent = fmtOctets(S.vDown) + '/s';
+        $('vup').textContent = fmtOctets(S.vUp) + '/s';
+        $('bdown').style.width = Math.min(100, Math.log10(1 + S.vDown) / 6.5 * 100) + '%';
+        $('bup').style.width = Math.min(100, Math.log10(1 + S.vUp) / 6.5 * 100) + '%';
+        $('total').textContent = fmtOctets(d.bytes_down + d.bytes_up);
+    }
+
+    function sync(){
+        if (S.busy) return;
+        S.busy = true;
+
+        var c = new AbortController();
+        var to = setTimeout(function(){ c.abort(); }, TIMEOUT_MS);
+        var url = '/api/portail/stats' + (MAC ? '?mac=' + encodeURIComponent(MAC) : '');
+
+        fetch(url, { signal: c.signal, cache: 'no-store' })
+            .then(function(res){
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+            })
+            .then(function(data){
+                clearTimeout(to);
+                updateData(data);
+            })
+            .catch(function(){
+                clearTimeout(to);
+                S.fails++;
+                // Ne fige pas abusivement sur une simple micro-coupure réseau
+                if (S.fails >= 3) {
+                    $('warn').style.display = 'block';
+                    setStatut('off', 'Reconnexion…');
+                }
+            })
+            .finally(function(){
+                S.busy = false;
+                setTimeout(sync, POLL_MS);
+            });
+    }
+
+    document.addEventListener('visibilitychange', function(){
+        if (!document.hidden) { S.fails = 0; sync(); }
+    });
+
+    setInterval(tick, 1000);
+    sync();
+})();
+</script>
+</body>
+</html>
+
+
+------------------------------------------------------------------------------------------
+FICHIER : bootstrap/app.php
+------------------------------------------------------------------------------------------
+<?php
+
+use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Foundation\Configuration\Middleware;
+
+$app = Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(
+        web: __DIR__.'/../routes/web.php',
+        api: __DIR__.'/../routes/api.php',
+        commands: __DIR__.'/../routes/console.php',
+        health: '/up',
+    )
+    ->withMiddleware(function (Middleware $middleware): void {
+        // Exclure les routes agent de la vérification CSRF
+        $middleware->validateCsrfTokens(except: [
+            'api/agent/*',
+        ]);
+
+        // Alias des middlewares
+        $middleware->alias([
+            'role' => \App\Http\Middleware\RoleMiddleware::class,
+            'verified.email' => \App\Http\Middleware\ForceEmailVerification::class,
+        ]);
+    })
+    ->withExceptions(function (Exceptions $exceptions): void {
+        //
+    })->create();
+
+/*
+|--------------------------------------------------------------------------
+| Support des chemins absolus Windows (C:\, D:\...) pour les caches
+|--------------------------------------------------------------------------
+| Par défaut, Laravel ne considère comme absolus que les chemins débutant
+| par '/' ou '\'. Sous Windows, un chemin absolu comme C:\... est alors pris
+| pour un chemin relatif et préfixé par basePath(), provoquant une erreur.
+*/
+if (DIRECTORY_SEPARATOR === '\\') {
+    foreach (range('A', 'Z') as $lettre) {
+        $app->addAbsoluteCachePathPrefix($lettre . ':');
+        $app->addAbsoluteCachePathPrefix(strtolower($lettre) . ':');
+    }
+}
+
+/*
+|--------------------------------------------------------------------------
+| Mode « serveur Windows » (service Cyber Manager)
+|--------------------------------------------------------------------------
+| Le code est en lecture seule dans Program Files : le .env et le dossier storage
+| vivent dans %ProgramData%\CyberManager. Le service Windows définit CYBER_DONNEES_DIR
+| pour tous les processus PHP (php-cgi, artisan).
+*/
+$donneesServeur = getenv('CYBER_DONNEES_DIR');
+
+if (is_string($donneesServeur) && $donneesServeur !== '') {
+    $donneesServeur = rtrim($donneesServeur, '\\/');
+    $dossierConfig  = $donneesServeur . DIRECTORY_SEPARATOR . 'config';
+
+    if (is_file($dossierConfig . DIRECTORY_SEPARATOR . '.env')) {
+        $app->useEnvironmentPath($dossierConfig);
+    }
+
+    $stockage = getenv('APP_STORAGE_PATH');
+    $app->useStoragePath(
+        (is_string($stockage) && $stockage !== '')
+            ? $stockage
+            : $donneesServeur . DIRECTORY_SEPARATOR . 'storage'
+    );
+}
+
+return $app;
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Http/Middleware/RoleMiddleware.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
+
+/** Usage : ->middleware(RoleMiddleware::class . ':admin') */
+class RoleMiddleware
+{
+    public function handle(Request $request, Closure $next, string ...$roles): Response
+    {
+        $user = $request->user();
+
+        if (!$user) {
+            return redirect()->route('login');
+        }
+
+        if (!in_array($user->role, $roles, true)) {
+            $message = 'Cette action est réservée à l\'administrateur.';
+
+            if ($request->expectsJson()) {
+                return response()->json(['ok' => false, 'message' => $message], 403);
+            }
+
+            return redirect()->route('dashboard')->with('acces_refuse', $message);
+        }
+
+        return $next($request);
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/MikroTikService.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services;
+
+use App\Services\MikroTik\MikrotikConnection;
+use App\Models\CyberSetting;
+use RuntimeException;
+
+class MikroTikService
+{
+    public const COMMENTAIRE_WG = 'Cyber Manager - Portail Captif';
+    private const TAILLE_MAX_REDIRECTION = 3900;
+
+    private ?MikrotikConnection $connection = null;
+    private bool $loggedIn = false;
+    private int $profondeurSession = 0;
+    private array $config;
+
+    public function __construct(array $config = [])
+    {
+        // Règle 3 : un réglage illisible (base momentanément indisponible) ne doit JAMAIS faire planter une page.
+        $this->config = [
+            'host'     => $config['host']     ?? (self::reglage('mikrotik_host') ?: config('mikrotik.host')),
+            'port'     => (int) ($config['port'] ?? (self::reglage('mikrotik_port') ?: config('mikrotik.port', 8728))),
+            'user'     => $config['user']     ?? (self::reglage('mikrotik_user') ?: config('mikrotik.user', 'admin')),
+            'password' => $config['password'] ?? (self::reglage('mikrotik_password') ?? config('mikrotik.password', '')),
+            'ssl'      => $config['ssl']      ?? (bool) config('mikrotik.ssl', false),
+            'timeout'  => $config['timeout']  ?? (float) config('mikrotik.timeout', 5.0),
+        ];
+    }
+
+    private static function reglage(string $cle): ?string
+    {
+        try {
+            return CyberSetting::reseau($cle);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    public function estConfigure(): bool
+    {
+        return filled($this->config['host'] ?? null);
+    }
+
+    public function connection(): MikrotikConnection
+    {
+        if (!$this->estConfigure()) {
+            throw new RuntimeException('Routeur non configuré. Renseignez-le dans Paramètres > Portail Captif > Réseau.');
+        }
+
+        if ($this->connection === null) {
+            $this->connection = new MikrotikConnection(
+                host:    (string) $this->config['host'],
+                port:    (int) $this->config['port'],
+                timeout: (float) $this->config['timeout'],
+                useSsl:  (bool) $this->config['ssl'],
+            );
+        }
+        return $this->connection;
+    }
+
+    /**
+     * Ouvre une session API. Échoue (exception) dès que RouterOS répond « !trap » :
+     * un mauvais mot de passe renvoie « !trap » PUIS « !done », la présence de « !done » ne prouve rien.
+     * Gère aussi RouterOS < 6.43 (login par défi MD5).
+     */
+    public function login(): void
+    {
+        if ($this->loggedIn) return;
+
+        $this->connection()->connect();
+
+        $user = (string) ($this->config['user'] ?: 'admin');
+        $pass = (string) ($this->config['password'] ?? '');
+
+        $reply = $this->connection()->sendSentence(['/login', '=name=' . $user, '=password=' . $pass]);
+        $this->verifierLogin($reply, $user);
+
+        // RouterOS < 6.43 : « !done =ret=<défi> » (le mot de passe en clair n'est pas accepté)
+        $defi = $this->extraireAttribut($reply, 'ret');
+        if ($defi !== null && ctype_xdigit($defi) && strlen($defi) % 2 === 0) {
+            $reponse = '00' . md5(chr(0) . $pass . hex2bin($defi));
+            $reply   = $this->connection()->sendSentence(['/login', '=name=' . $user, '=response=' . $reponse]);
+            $this->verifierLogin($reply, $user);
+        }
+
+        $this->loggedIn = true;
+    }
+
+    private function verifierLogin(array $reply, string $user): void
+    {
+        if ($this->replyHasTrap($reply) || !$this->replyHasDone($reply)) {
+            $brut = $this->extractTrapMessage($reply) ?? 'Login MikroTik échoué';
+            $this->disconnect();
+            throw new RuntimeException($this->traduireErreurLogin($brut, $user));
+        }
+    }
+
+    private function traduireErreurLogin(string $brut, string $user): string
+    {
+        if (preg_match('/invalid user name or password|cannot log in/i', $brut)) {
+            return "Identifiant ou mot de passe du routeur incorrect (utilisateur « {$user} »). "
+                 . 'Utilisez exactement ceux de Winbox/WebFig ; un routeur neuf a le mot de passe vide.';
+        }
+        return 'Connexion refusée par le routeur : ' . $brut;
+    }
+
+    private function extraireAttribut(array $reply, string $nom): ?string
+    {
+        foreach ($reply as $item) {
+            if (($item['type'] ?? '') === '!done' && isset($item['attributes'][$nom])) {
+                return (string) $item['attributes'][$nom];
+            }
+        }
+        return null;
+    }
+
+    public function disconnect(): void
+    {
+        if ($this->connection !== null) {
+            $this->connection->disconnect();
+        }
+        $this->connection = null;
+        $this->loggedIn   = false;
+    }
+
+    public function enSession(callable $travail): mixed
+    {
+        $this->profondeurSession++;
+
+        try {
+            return $travail($this);
+        } finally {
+            $this->profondeurSession--;
+            if ($this->profondeurSession === 0) {
+                $this->disconnect();
+            }
+        }
+    }
+
+    public function testConnection(): array
+    {
+        // Une seule session TCP pour identity + resource
+        return $this->enSession(function () {
+            $identity = $this->query('/system/identity/print');
+            $resource = [];
+            try {
+                $resource = $this->query('/system/resource/print');
+            } catch (\Throwable) {}
+
+            return [
+                'identity'   => $identity[0]['name']       ?? null,
+                'version'    => $resource[0]['version']    ?? null,
+                'board_name' => $resource[0]['board-name'] ?? null,
+                'uptime'     => $resource[0]['uptime']     ?? null,
+            ];
+        });
+    }
+
+    public function query(string $command, array $arguments = []): array
+    {
+        $words = [$command];
+        foreach ($arguments as $key => $value) {
+            $words[] = "={$key}={$value}";
+        }
+        return $this->send($words);
+    }
+
+    public function queryFiltered(string $command, array $filters = []): array
+    {
+        $words = [$command];
+        foreach ($filters as $key => $value) {
+            $words[] = "?{$key}={$value}";
+        }
+        return $this->send($words);
+    }
+
+    public function queryWithId(string $command, string $id, array $arguments = []): array
+    {
+        $words = [$command, "=.id={$id}"];
+        foreach ($arguments as $key => $value) {
+            $words[] = "={$key}={$value}";
+        }
+        return $this->send($words);
+    }
+
+    private function send(array $words): array
+    {
+        try {
+            $this->login();
+            $reply = $this->connection()->sendSentence($words);
+        } catch (\Throwable $e) {
+            $this->disconnect();
+            throw $e;
+        }
+
+        if ($this->replyHasTrap($reply)) {
+            $msg = $this->extractTrapMessage($reply);
+            if ($this->replyHasFatal($reply) || $this->profondeurSession === 0) {
+                $this->disconnect();
+            }
+            throw new RuntimeException('MikroTik ' . ($words[0] ?? '?') . ' : ' . $msg);
+        }
+
+        $records = [];
+        foreach ($reply as $item) {
+            if ($item['type'] === '!re') {
+                $records[] = $item['attributes'];
+            }
+        }
+
+        if ($this->profondeurSession === 0) {
+            $this->disconnect();
+        }
+
+        return $records;
+    }
+
+    public function listHotspotUsers(): array { return $this->query('/ip/hotspot/user/print'); }
+    public function listHotspotActive(): array { return $this->query('/ip/hotspot/active/print'); }
+    public function listHotspotProfiles(): array { return $this->query('/ip/hotspot/user/profile/print'); }
+    public function listHotspotServers(): array { return $this->query('/ip/hotspot/print'); }
+
+    public function listWirelessRegistrationTable(): array
+    {
+        try { return $this->query('/interface/wireless/registration-table/print'); }
+        catch (\Throwable) { return []; }
+    }
+
+    public function listWirelessInterfaces(): array
+    {
+        try { return $this->query('/interface/wireless/print'); }
+        catch (\Throwable) { return []; }
+    }
+
+    public function createHotspotUser(string $username, string $password, ?string $profile = null, ?string $comment = null, ?string $limitUptime = null, ?string $server = null, ?string $limitBytesTotal = null): void
+    {
+        $profile ??= config('mikrotik.hotspot_profile', 'default');
+        $args = ['name' => $username, 'password' => $password, 'profile' => $profile];
+        if ($comment) $args['comment'] = $comment;
+        if ($limitUptime) $args['limit-uptime'] = $limitUptime;
+        if ($server && $server !== 'all') $args['server'] = $server;
+        if ($limitBytesTotal) $args['limit-bytes-total'] = $limitBytesTotal;
+        $this->query('/ip/hotspot/user/add', $args);
+    }
+
+    public function findHotspotUser(string $username): ?array
+    {
+        return $this->queryFiltered('/ip/hotspot/user/print', ['name' => $username])[0] ?? null;
+    }
+
+    public function deleteHotspotUser(string $username): bool
+    {
+        $user = $this->findHotspotUser($username);
+        if ($user === null || !isset($user['.id'])) return false;
+        $this->queryWithId('/ip/hotspot/user/remove', $user['.id']);
+        return true;
+    }
+
+    public function listDhcpLeases(): array { return $this->query('/ip/dhcp-server/lease/print'); }
+    public function listHotspotHosts(): array { return $this->query('/ip/hotspot/host/print'); }
+    public function findHotspotActive(string $id): ?array { return $this->queryFiltered('/ip/hotspot/active/print', ['.id' => $id])[0] ?? null; }
+
+    public function disconnectHotspotActiveByMac(string $mac): bool
+    {
+        $mac = strtoupper(str_replace('-', ':', trim($mac)));
+        $rows = $this->queryFiltered('/ip/hotspot/active/print', ['mac-address' => $mac]);
+        if (empty($rows) || !isset($rows[0]['.id'])) return false;
+        $this->queryWithId('/ip/hotspot/active/remove', $rows[0]['.id']);
+        return true;
+    }
+
+    public function trouverIpParMac(string $mac): ?string
+    {
+        $mac = strtoupper(str_replace('-', ':', trim($mac)));
+        foreach ($this->queryFiltered('/ip/hotspot/host/print', ['mac-address' => $mac]) as $hote) {
+            if (!empty($hote['address'])) return $hote['address'];
+        }
+        foreach ($this->queryFiltered('/ip/dhcp-server/lease/print', ['mac-address' => $mac]) as $bail) {
+            $ip = $bail['active-address'] ?? $bail['address'] ?? null;
+            if (!empty($ip)) return $ip;
+        }
+        return null;
+    }
+
+    public function connecterPosteHotspot(string $username, string $password, string $mac, ?string $ipIndice = null): bool
+    {
+        $mac = strtoupper(str_replace('-', ':', trim($mac)));
+        $ip  = $this->trouverIpParMac($mac) ?? ($ipIndice !== '' ? $ipIndice : null);
+
+        $actives = $this->queryFiltered('/ip/hotspot/active/print', ['mac-address' => $mac]);
+        foreach ($actives as $ligne) {
+            $memeCompte = ($ligne['user'] ?? null) === $username;
+            $memeIp     = $ip === null || ($ligne['address'] ?? null) === $ip;
+            if ($memeCompte && $memeIp) return true;
+        }
+
+        $this->retirerSessionsActives(['mac-address' => $mac]);
+        $this->retirerSessionsActives(['user' => $username]);
+
+        if ($ip === null) throw new RuntimeException("Adresse IP introuvable sur MikroTik pour la MAC {$mac}.");
+
+        $this->query('/ip/hotspot/active/login', [
+            'user'        => $username,
+            'password'    => $password,
+            'ip'          => $ip,
+            'mac-address' => $mac,
+        ]);
+        return true;
+    }
+
+    public function deconnecterPosteHotspot(string $mac, ?string $username = null): bool
+    {
+        $mac = strtoupper(str_replace('-', ':', trim($mac)));
+        $retirees = $this->retirerSessionsActives(['mac-address' => $mac]);
+        if ($username) $retirees += $this->retirerSessionsActives(['user' => $username]);
+
+        try {
+            foreach ($this->queryFiltered('/ip/hotspot/cookie/print', ['mac-address' => $mac]) as $cookie) {
+                if (isset($cookie['.id'])) $this->queryWithId('/ip/hotspot/cookie/remove', $cookie['.id']);
+            }
+        } catch (\Throwable) {}
+        return $retirees > 0;
+    }
+
+    public function setHotspotUserDisabled(string $username, bool $disabled): bool
+    {
+        $user = $this->findHotspotUser($username);
+        if ($user === null || !isset($user['.id'])) return false;
+        $this->queryWithId('/ip/hotspot/user/set', $user['.id'], ['disabled' => $disabled ? 'yes' : 'no']);
+        return true;
+    }
+
+    public static function formatUptime(int $minutes): string
+    {
+        if ($minutes <= 0) return '1m';
+        $days  = intdiv($minutes, 1440);
+        $hours = intdiv($minutes % 1440, 60);
+        $mins  = $minutes % 60;
+        $out = '';
+        if ($days > 0) $out .= "{$days}d";
+        if ($hours > 0) $out .= "{$hours}h";
+        if ($mins > 0) $out .= "{$mins}m";
+        return $out ?: '1m';
+    }
+
+    private function retirerSessionsActives(array $filtres): int
+    {
+        $retirees = 0;
+        foreach ($this->queryFiltered('/ip/hotspot/active/print', $filtres) as $ligne) {
+            if (isset($ligne['.id'])) {
+                $this->queryWithId('/ip/hotspot/active/remove', $ligne['.id']);
+                $retirees++;
+            }
+        }
+        return $retirees;
+    }
+
+    public function detecterIpLocaleVersRouteur(): ?string
+    {
+        $hoteRouteur = (string) ($this->config['host'] ?? '');
+        if ($hoteRouteur === '') return null;
+
+        $port = (int) ($this->config['port'] ?? 8728);
+
+        $ip = ReseauService::ipFaisantFaceA($hoteRouteur, $port, 2.0);
+        if ($ip !== null) return $ip;
+
+        foreach (ReseauService::adresses() as $carte) {
+            if ($this->memeReseau($carte['ip'], $hoteRouteur, $carte['masque'] ?? null)) {
+                return $carte['ip'];
+            }
+        }
+
+        return null;
+    }
+
+    private function memeReseau(string $ipLocale, string $ipDistante, ?string $masque): bool
+    {
+        return ReseauService::memeReseau($ipLocale, $ipDistante, $masque);
+    }
+
+    private function ipDansReseau(string $ip, string $cidr): bool
+    {
+        [$base, $prefixe] = array_pad(explode('/', $cidr), 2, '');
+        $a = ip2long($ip);
+        $b = ip2long($base);
+
+        if ($a === false || $b === false || $prefixe === '' || !ctype_digit($prefixe)) return false;
+
+        $p = (int) $prefixe;
+        if ($p < 0 || $p > 32) return false;
+
+        $masque = $p === 0 ? 0 : ((~0 << (32 - $p)) & 0xFFFFFFFF);
+
+        return ($a & $masque) === ($b & $masque);
+    }
+
+    // =====================================================================
+    //  Portail captif : application complète, étape par étape, SANS faux succès
+    // =====================================================================
+
+    /**
+     * Applique tout le portail sur le routeur et renvoie le détail de CHAQUE étape.
+     * ok = faux dès qu'une étape CRITIQUE échoue (connexion, adresse du PC, walled garden, redirection).
+     * Les étapes non critiques (DNS local, DHCP, cache) produisent des avertissements.
+     *
+     * @return array{ok:bool, message:string, etapes:array<int,array{nom:string,ok:bool,critique:bool,detail:string}>, avertissements:string[]}
+     */
+    public function appliquerPortailComplet(?string $ipServeur, int $port, string $domaine, bool $redemarrerHotspot = false): array
+    {
+        if (!$this->estConfigure()) {
+            return ['ok' => true, 'message' => 'Aucun routeur configuré : rien à envoyer.', 'etapes' => [], 'avertissements' => []];
+        }
+
+        $etapes = [];
+
+        $executer = function (string $nom, bool $critique, callable $travail) use (&$etapes): bool {
+            try {
+                $detail   = (string) $travail();
+                $etapes[] = ['nom' => $nom, 'ok' => true, 'critique' => $critique, 'detail' => $detail];
+                return true;
+            } catch (\Throwable $e) {
+                $etapes[] = ['nom' => $nom, 'ok' => false, 'critique' => $critique, 'detail' => $e->getMessage()];
+                return false;
+            }
+        };
+
+        $ipValide = $ipServeur !== null && ReseauService::valide($ipServeur);
+
+        $this->enSession(function () use ($executer, $ipServeur, $ipValide, $port, $domaine, $redemarrerHotspot) {
+            $connecte = $executer('Connexion au routeur', true, function () {
+                $i = $this->testConnection();
+                return trim(($i['identity'] ?? 'routeur') . ' · RouterOS ' . ($i['version'] ?? '?'));
+            });
+
+            if (!$connecte) {
+                return;
+            }
+
+            $executer('Nettoyage des anciennes règles', false, function () {
+                $this->nettoyerReglesObsoletesPortail();
+                return 'Anciennes règles retirées.';
+            });
+
+            $adresseOk = $executer('Adresse de ce PC', true, function () use ($ipServeur, $ipValide) {
+                if (!$ipValide) {
+                    throw new RuntimeException('Adresse IP de ce PC introuvable. Renseignez-la dans « Forcer une adresse IP manuellement ».');
+                }
+                return (string) $ipServeur;
+            });
+
+            if (!$adresseOk) {
+                return;
+            }
+
+            $executer('Accès au portail (walled garden)', true, function () use ($ipServeur, $port) {
+                $this->configurerWalledGarden((string) $ipServeur, (string) $port);
+                return "Serveur autorisé avant connexion (port {$port}).";
+            });
+
+            if ($domaine !== '') {
+                $executer('Nom d\'accès local', false, function () use ($domaine, $ipServeur) {
+                    $this->configurerDnsLocal($domaine, (string) $ipServeur);
+                    return "{$domaine} → {$ipServeur}";
+                });
+            }
+
+            $executer('DNS du DHCP', false, fn () => $this->verifierEtAjusterDhcpDns());
+
+            $executer('Redirection HotSpot', true, function () use ($ipServeur, $port) {
+                $suffixe = ($port !== 80 ? ':' . $port : '') . '/portail';
+                return $this->installerRedirectionHotspotOuErreur("http://{$ipServeur}{$suffixe}");
+            });
+
+            $executer('Cache DNS', false, function () {
+                $this->query('/ip/dns/cache/flush');
+                return 'Cache DNS vidé.';
+            });
+
+            if ($redemarrerHotspot) {
+                $executer('Redémarrage du HotSpot', false, function () {
+                    $hotspots = $this->query('/ip/hotspot/print');
+                    foreach ($hotspots as $hs) {
+                        if (isset($hs['.id'])) $this->queryWithId('/ip/hotspot/disable', $hs['.id']);
+                    }
+                    usleep(500000);
+                    foreach ($hotspots as $hs) {
+                        if (isset($hs['.id'])) $this->queryWithId('/ip/hotspot/enable', $hs['.id']);
+                    }
+                    return 'HotSpot relancé.';
+                });
+            }
+        });
+
+        $critiques = array_values(array_filter($etapes, fn ($e) => !$e['ok'] && $e['critique']));
+        $avert     = array_values(array_map(
+            fn ($e) => $e['nom'] . ' : ' . $e['detail'],
+            array_filter($etapes, fn ($e) => !$e['ok'] && !$e['critique'])
+        ));
+
+        if ($critiques !== []) {
+            $premier = $critiques[0];
+            return [
+                'ok'             => false,
+                'message'        => 'Échec à l\'étape « ' . $premier['nom'] . ' » : ' . $premier['detail'],
+                'etapes'         => $etapes,
+                'avertissements' => $avert,
+            ];
+        }
+
+        $nbOk = count(array_filter($etapes, fn ($e) => $e['ok']));
+
+        return [
+            'ok'             => true,
+            'message'        => "Routeur synchronisé ({$nbOk} étape(s) réussie(s)).",
+            'etapes'         => $etapes,
+            'avertissements' => $avert,
+        ];
+    }
+
+    public function nettoyerReglesObsoletesPortail(): void
+    {
+        foreach ($this->query('/ip/dns/static/print') as $dns) {
+            $comment = $dns['comment'] ?? '';
+            $address = $dns['address'] ?? '';
+            if (str_contains($comment, 'Portail Captif') || str_contains($comment, 'Cyber Manager') || str_starts_with($address, '169.254.')) {
+                if (isset($dns['.id'])) $this->queryWithId('/ip/dns/static/remove', $dns['.id']);
+            }
+        }
+
+        foreach ($this->query('/ip/hotspot/walled-garden/ip/print') as $wg) {
+            $comment    = $wg['comment'] ?? '';
+            $dstAddress = $wg['dst-address'] ?? '';
+            if (str_starts_with($dstAddress, '169.254.') || str_contains($comment, 'Portail Captif Laravel (Auto)')) {
+                if (isset($wg['.id'])) $this->queryWithId('/ip/hotspot/walled-garden/ip/remove', $wg['.id']);
+            }
+        }
+    }
+
+    /** Ancien nom (avec accent), conservé pour compatibilité. */
+    public function nettoyerReglesObsolètesPortail(): void
+    {
+        $this->nettoyerReglesObsoletesPortail();
+    }
+
+    public function configurerWalledGarden(string $ip, string $port = '80'): void
+    {
+        $ips = array_values(array_unique(array_merge([$ip], ReseauService::toutes())));
+        $this->synchroniserWalledGarden($ips, $port);
+    }
+
+    public function synchroniserWalledGarden(array $ips, string $port): void
+    {
+        $ips = array_values(array_unique(array_filter(array_map('strval', $ips))));
+
+        $presentes = [];
+        foreach ($this->query('/ip/hotspot/walled-garden/ip/print') as $wg) {
+            if (($wg['comment'] ?? '') !== self::COMMENTAIRE_WG) continue;
+
+            $dst   = (string) ($wg['dst-address'] ?? '');
+            $cle   = $dst . ':' . ($wg['dst-port'] ?? '');
+            $garde = in_array($dst, $ips, true)
+                && (string) ($wg['dst-port'] ?? '') === $port
+                && !isset($presentes[$cle]);
+
+            if ($garde) {
+                $presentes[$cle] = true;
+                continue;
+            }
+            if (isset($wg['.id'])) {
+                $this->queryWithId('/ip/hotspot/walled-garden/ip/remove', $wg['.id']);
+            }
+        }
+
+        foreach ($ips as $ip) {
+            if (isset($presentes[$ip . ':' . $port])) continue;
+
+            $this->query('/ip/hotspot/walled-garden/ip/add', [
+                'dst-address' => $ip,
+                'dst-port'    => $port,
+                'protocol'    => 'tcp',
+                'action'      => 'accept',
+                'comment'     => self::COMMENTAIRE_WG,
+            ]);
+        }
+    }
+
+    /** Version « booléenne » conservée pour compatibilité : ne donne pas la raison d'un échec. */
+    public function installerRedirectionHotspot(string $urlPortail, array $bases = []): bool
+    {
+        try {
+            $this->installerRedirectionHotspotOuErreur($urlPortail, $bases);
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Écrit login.html sur le routeur. Lève une exception explicite en cas d'échec.
+     *
+     * @return string description de ce qui a été fait
+     */
+    public function installerRedirectionHotspotOuErreur(string $urlPortail, array $bases = []): string
+    {
+        $p      = parse_url($urlPortail);
+        $chemin = (isset($p['path']) && $p['path'] !== '') ? $p['path'] : '/portail';
+
+        if ($bases === []) {
+            $hote = (string) ($p['host'] ?? '');
+            if ($hote === '') {
+                throw new RuntimeException('Adresse du portail invalide : ' . $urlPortail);
+            }
+
+            $port  = (int) ($p['port'] ?? 80);
+            $bases = [($p['scheme'] ?? 'http') . '://' . $hote . ($port !== 80 ? ':' . $port : '')];
+            foreach (ReseauService::urlsServeur($port) as $u) {
+                if (!in_array($u, $bases, true)) $bases[] = $u;
+            }
+        }
+
+        $bases = array_values(array_unique($bases));
+
+        $contenu = $this->construirePageConnexion($bases, $chemin);
+        while (strlen($contenu) > self::TAILLE_MAX_REDIRECTION && count($bases) > 1) {
+            array_pop($bases);
+            $contenu = $this->construirePageConnexion($bases, $chemin);
+        }
+        if (strlen($contenu) > self::TAILLE_MAX_REDIRECTION) {
+            throw new RuntimeException('Page de redirection trop volumineuse pour le routeur.');
+        }
+
+        $htmlDir = 'flash/hotspot';
+        foreach ($this->query('/ip/hotspot/profile/print') as $profil) {
+            if (!empty($profil['html-directory'])) {
+                $htmlDir = $profil['html-directory'];
+                break;
+            }
+        }
+
+        $cheminFichier = trim($htmlDir, '/') . '/login.html';
+        $fichiers      = $this->queryFiltered('/file/print', ['name' => $cheminFichier]);
+
+        if (!empty($fichiers) && isset($fichiers[0]['.id'])) {
+            if (isset($fichiers[0]['contents']) && $fichiers[0]['contents'] === $contenu) {
+                return "{$cheminFichier} déjà à jour.";
+            }
+            $this->queryWithId('/file/set', $fichiers[0]['.id'], ['contents' => $contenu]);
+        } else {
+            $this->query('/file/add', ['name' => $cheminFichier, 'contents' => $contenu]);
+        }
+
+        return "{$cheminFichier} écrit (" . count($bases) . ' adresse(s) du serveur).';
+    }
+
+    private function construirePageConnexion(array $bases, string $chemin): string
+    {
+        $modele = <<<'HTML'
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wi-Fi</title>
+<style>body{font-family:sans-serif;background:#0f172a;color:#fff;text-align:center;padding:32px 16px}input,button{display:block;width:100%;max-width:300px;margin:8px auto;padding:12px;border-radius:8px;border:0;font-size:16px;box-sizing:border-box}button{background:#ffb020}</style></head><body>
+<p id="a">Connexion au portail Wi-Fi...</p>
+<div id="s" style="display:none"><p>Portail indisponible. Entrez votre ticket :</p>
+<form name="login" action="$(link-login-only)" method="post" $(if chap-id)onSubmit="return doLogin()"$(endif)>
+<input type="hidden" name="dst" value="$(link-orig)"><input type="hidden" name="popup" value="true">
+<input name="username" placeholder="Identifiant" autocapitalize="off"><input name="password" type="password" placeholder="Mot de passe"><button>Connexion</button></form>
+<form name="sendin" action="$(link-login-only)" method="post"><input type="hidden" name="username"><input type="hidden" name="password"><input type="hidden" name="dst" value="$(link-orig)"><input type="hidden" name="popup" value="true"></form></div>
+<script src="/md5.js"></script>
+<script>
+function doLogin(){$(if chap-id)document.sendin.username.value=document.login.username.value;document.sendin.password.value=hexMD5('$(chap-id)'+document.login.password.value+'$(chap-challenge)');document.sendin.submit();return false;$(else)return true;$(endif)}
+var B=__BASES__,P="__CHEMIN__",Q="mac=$(mac)&ip=$(ip)&link-login-only=$(link-login-only-esc)&link-orig=$(link-orig-esc)&error=$(error-esc)";
+function go(b){location.replace(b+P+"?"+Q)}
+function fin(){document.getElementById("a").style.display="none";document.getElementById("s").style.display="block"}
+if(!window.fetch||!window.AbortController){go(B[0])}else{var ok=0,n=B.length;
+B.forEach(function(b){var k=new AbortController(),t=setTimeout(function(){k.abort()},3000);
+fetch(b+"/api/sante?t="+Date.now(),{mode:"no-cors",cache:"no-store",signal:k.signal}).then(function(){clearTimeout(t);if(!ok){ok=1;go(b)}},function(){if(--n==0&&!ok)fin()})})}
+</script></body></html>
+HTML;
+
+        return str_replace(
+            ['__BASES__', '__CHEMIN__'],
+            [json_encode(array_values($bases), JSON_UNESCAPED_SLASHES), addslashes($chemin)],
+            $modele
+        );
+    }
+
+    /**
+     * Les clients doivent interroger le DNS du routeur (sinon « cyber.lan » est introuvable), et le routeur
+     * doit accepter ces requêtes (sinon plus aucune résolution, donc plus d'Internet).
+     * Les autres serveurs DNS déjà présents sont conservés en secours.
+     */
+    public function verifierEtAjusterDhcpDns(): string
+    {
+        $interfaces = [];
+        foreach ($this->query('/ip/hotspot/print') as $hs) {
+            if (!empty($hs['interface'])) $interfaces[$hs['interface']] = true;
+        }
+        if ($interfaces === []) return 'Aucun serveur HotSpot détecté : DHCP inchangé.';
+
+        $routeurs = [];
+        foreach ($this->query('/ip/address/print') as $adr) {
+            if (($adr['disabled'] ?? 'false') === 'true') continue;
+            if (!isset($interfaces[$adr['interface'] ?? ''])) continue;
+
+            $ipRouteur = explode('/', (string) ($adr['address'] ?? ''))[0] ?? '';
+            if ($ipRouteur !== '' && !str_starts_with($ipRouteur, '127.')) {
+                $routeurs[] = ['ip' => $ipRouteur, 'cidr' => (string) $adr['address']];
+            }
+        }
+        if ($routeurs === []) return 'Aucune adresse routeur trouvée sur le HotSpot : DHCP inchangé.';
+
+        $cfgDns = $this->query('/ip/dns/print')[0] ?? [];
+        if (($cfgDns['allow-remote-requests'] ?? 'false') !== 'true') {
+            $this->query('/ip/dns/set', ['allow-remote-requests' => 'yes']);
+        }
+
+        $modifies = 0;
+        foreach ($this->query('/ip/dhcp-server/network/print') as $net) {
+            if (!isset($net['.id'])) continue;
+
+            foreach ($routeurs as $r) {
+                if (!$this->ipDansReseau($r['ip'], (string) ($net['address'] ?? ''))) continue;
+
+                $dns = array_values(array_filter(array_map('trim', explode(',', (string) ($net['dns-server'] ?? ''))), fn ($d) => $d !== ''));
+                if (($dns[0] ?? '') !== $r['ip']) {
+                    $nouveau = array_values(array_unique(array_merge([$r['ip']], array_filter($dns, fn ($d) => $d !== $r['ip']))));
+                    $this->queryWithId('/ip/dhcp-server/network/set', $net['.id'], ['dns-server' => implode(',', $nouveau)]);
+                    $modifies++;
+                }
+                break;
+            }
+        }
+
+        return $modifies > 0 ? "DNS du DHCP mis à jour sur {$modifies} réseau(x)." : 'DNS du DHCP déjà correct.';
+    }
+
+    public function redemarrerHotspotEtPurger(): void
+    {
+        try {
+            $this->query('/ip/dns/cache/flush');
+
+            $hotspots = $this->query('/ip/hotspot/print');
+            foreach ($hotspots as $hs) {
+                if (isset($hs['.id'])) $this->queryWithId('/ip/hotspot/disable', $hs['.id']);
+            }
+            usleep(500000);
+            foreach ($hotspots as $hs) {
+                if (isset($hs['.id'])) $this->queryWithId('/ip/hotspot/enable', $hs['.id']);
+            }
+        } catch (\Throwable) {}
+    }
+
+    public function autoriserMac(string $mac, string $commentaire): void
+    {
+        $mac   = strtoupper(str_replace('-', ':', trim($mac)));
+        $liens = $this->queryFiltered('/ip/hotspot/ip-binding/print', ['mac-address' => $mac]);
+
+        if (empty($liens)) {
+            $this->query('/ip/hotspot/ip-binding/add', [
+                'mac-address' => $mac,
+                'type'        => 'bypassed',
+                'comment'     => $commentaire,
+            ]);
+        } else {
+            foreach (array_values($liens) as $i => $l) {
+                if (!isset($l['.id'])) continue;
+                if ($i === 0) {
+                    $this->queryWithId('/ip/hotspot/ip-binding/set', $l['.id'], [
+                        'type' => 'bypassed', 'disabled' => 'no', 'comment' => $commentaire,
+                    ]);
+                } else {
+                    $this->queryWithId('/ip/hotspot/ip-binding/remove', $l['.id']);
+                }
+            }
+        }
+
+        $this->retirerHotes($mac);
+    }
+
+    public function revoquerMac(string $mac): void
+    {
+        $mac = strtoupper(str_replace('-', ':', trim($mac)));
+
+        foreach ($this->queryFiltered('/ip/hotspot/ip-binding/print', ['mac-address' => $mac]) as $l) {
+            if (isset($l['.id'])) $this->queryWithId('/ip/hotspot/ip-binding/remove', $l['.id']);
+        }
+
+        $this->retirerSessionsActives(['mac-address' => $mac]);
+        $this->retirerHotes($mac);
+
+        try {
+            foreach ($this->queryFiltered('/ip/hotspot/cookie/print', ['mac-address' => $mac]) as $c) {
+                if (isset($c['.id'])) $this->queryWithId('/ip/hotspot/cookie/remove', $c['.id']);
+            }
+        } catch (\Throwable) {
+        }
+    }
+
+    private function retirerHotes(string $mac): void
+    {
+        try {
+            foreach ($this->queryFiltered('/ip/hotspot/host/print', ['mac-address' => $mac]) as $h) {
+                if (isset($h['.id'])) $this->queryWithId('/ip/hotspot/host/remove', $h['.id']);
+            }
+        } catch (\Throwable) {
+        }
+    }
+
+    private function replyHasDone(array $reply): bool
+    {
+        foreach ($reply as $item) if ($item['type'] === '!done') return true;
+        return false;
+    }
+
+    private function replyHasTrap(array $reply): bool
+    {
+        foreach ($reply as $item) if ($item['type'] === '!trap' || $item['type'] === '!fatal') return true;
+        return false;
+    }
+
+    private function replyHasFatal(array $reply): bool
+    {
+        foreach ($reply as $item) if ($item['type'] === '!fatal') return true;
+        return false;
+    }
+
+    private function extractTrapMessage(array $reply): ?string
+    {
+        foreach ($reply as $item) {
+            if ($item['type'] === '!trap' || $item['type'] === '!fatal') {
+                return $item['attributes']['message'] ?? $item['attributes']['category'] ?? 'Erreur inconnue';
+            }
+        }
+        return null;
+    }
+
+    public function configurerDnsLocal(string $domaine, string $ip): void
+    {
+        $existantes = $this->queryFiltered('/ip/dns/static/print', ['name' => $domaine]);
+
+        if (!empty($existantes)) {
+            $id = $existantes[0]['.id'];
+            if (($existantes[0]['address'] ?? '') !== $ip) {
+                $this->queryWithId('/ip/dns/static/set', $id, ['address' => $ip]);
+            }
+        } else {
+            $this->query('/ip/dns/static/add', [
+                'name'    => $domaine,
+                'address' => $ip,
+                'comment' => 'Portail Captif (Auto)',
+            ]);
+        }
+    }
+
+    public function viderCacheDns(): void
+    {
+        try {
+            $this->query('/ip/dns/cache/flush');
+        } catch (\Throwable) {
+        }
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/MikroTik/MikrotikConnection.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services\MikroTik;
+
+use RuntimeException;
+
+/**
+ * Connexion TCP bas niveau à l'API RouterOS (port 8728 / 8729 SSL).
+ *
+ * Ne contient AUCUNE logique métier : uniquement l'encodage/décodage
+ * du protocole "sentences" de RouterOS.
+ *
+ * Compatible RouterOS 6.43+ (login simple) et 7.x.
+ *
+ * Fiabilité : une phrase est envoyée en UN SEUL bloc (et non un envoi par mot), et l'écriture
+ * est répétée jusqu'à ce que tous les octets soient partis. Sur un chemin Wi-Fi ou NAT,
+ * des envois fragmentés sont la première cause de réponses perdues ou de timeouts aléatoires.
+ */
+class MikrotikConnection
+{
+    /** @var resource|null */
+    private $socket = null;
+
+    public function __construct(
+        private string $host,
+        private int $port = 8728,
+        private float $timeout = 5.0,
+        private bool $useSsl = false,
+    ) {
+    }
+
+    public function connect(): void
+    {
+        if ($this->socket !== null) {
+            return;
+        }
+
+        $transport = $this->useSsl ? 'ssl' : 'tcp';
+        $address   = "{$transport}://{$this->host}:{$this->port}";
+
+        // Pour SSL auto-signé (RouterOS par défaut). À durcir plus tard.
+        $context = stream_context_create([
+            'ssl' => [
+                'verify_peer'      => false,
+                'verify_peer_name' => false,
+            ],
+        ]);
+
+        $errno  = 0;
+        $errstr = '';
+
+        $socket = @stream_socket_client(
+            $address,
+            $errno,
+            $errstr,
+            $this->timeout,
+            STREAM_CLIENT_CONNECT,
+            $context
+        );
+
+        if ($socket === false) {
+            throw new RuntimeException(
+                "Connexion MikroTik impossible ({$this->host}:{$this->port}) : "
+                . "{$errstr} (errno {$errno})"
+            );
+        }
+
+        $secondes      = (int) floor($this->timeout);
+        $microsecondes = (int) round(($this->timeout - $secondes) * 1000000);
+        stream_set_timeout($socket, max(1, $secondes), $secondes >= 1 ? $microsecondes : max(0, $microsecondes));
+        $this->socket = $socket;
+    }
+
+    public function disconnect(): void
+    {
+        if ($this->socket !== null) {
+            @fclose($this->socket);
+            $this->socket = null;
+        }
+    }
+
+    public function isConnected(): bool
+    {
+        return $this->socket !== null;
+    }
+
+    /**
+     * Envoie une phrase (liste de mots) et retourne la réponse complète
+     * jusqu'à !done ou !fatal.
+     *
+     * @param  string[]  $words
+     * @return array<int, array{type: string, attributes: array<string,string>}>
+     */
+    public function sendSentence(array $words): array
+    {
+        if ($this->socket === null) {
+            throw new RuntimeException('Non connecté au MikroTik.');
+        }
+
+        $tampon = '';
+        foreach ($words as $word) {
+            $word    = (string) $word;
+            $tampon .= $this->encodeLength(strlen($word)) . $word;
+        }
+        // Fin de phrase = mot vide
+        $tampon .= "\x00";
+
+        $this->ecrireTout($tampon);
+
+        return $this->readReply();
+    }
+
+    // -----------------------------------------------------------------
+    // Encodage / décodage
+    // -----------------------------------------------------------------
+
+    /** Écrit TOUS les octets : fwrite peut en écrire moins que demandé. */
+    private function ecrireTout(string $donnees): void
+    {
+        $total  = strlen($donnees);
+        $ecrit  = 0;
+        $vides  = 0;
+
+        while ($ecrit < $total) {
+            $n = @fwrite($this->socket, substr($donnees, $ecrit));
+
+            if ($n === false) {
+                throw new RuntimeException('Écriture MikroTik échouée.');
+            }
+            if ($n === 0) {
+                if (++$vides > 50) {
+                    throw new RuntimeException('Écriture MikroTik bloquée.');
+                }
+                usleep(20000);
+                continue;
+            }
+
+            $vides  = 0;
+            $ecrit += $n;
+        }
+    }
+
+    private function encodeLength(int $length): string
+    {
+        if ($length < 0x80) {
+            return chr($length);
+        }
+        if ($length < 0x4000) {
+            $length |= 0x8000;
+            return chr(($length >> 8) & 0xFF) . chr($length & 0xFF);
+        }
+        if ($length < 0x200000) {
+            $length |= 0xC00000;
+            return chr(($length >> 16) & 0xFF)
+                 . chr(($length >> 8) & 0xFF)
+                 . chr($length & 0xFF);
+        }
+        if ($length < 0x10000000) {
+            $length |= 0xE0000000;
+            return chr(($length >> 24) & 0xFF)
+                 . chr(($length >> 16) & 0xFF)
+                 . chr(($length >> 8) & 0xFF)
+                 . chr($length & 0xFF);
+        }
+        return chr(0xF0)
+             . chr(($length >> 24) & 0xFF)
+             . chr(($length >> 16) & 0xFF)
+             . chr(($length >> 8) & 0xFF)
+             . chr($length & 0xFF);
+    }
+
+    private function readLength(): int
+    {
+        $byte = ord($this->readBytes(1));
+
+        if (($byte & 0x80) === 0x00) {
+            return $byte;
+        }
+        if (($byte & 0xC0) === 0x80) {
+            $b2 = ord($this->readBytes(1));
+            return (($byte & 0x3F) << 8) | $b2;
+        }
+        if (($byte & 0xE0) === 0xC0) {
+            $rest = $this->readBytes(2);
+            return (($byte & 0x1F) << 16) | unpack('n', $rest)[1];
+        }
+        if (($byte & 0xF0) === 0xE0) {
+            $rest = $this->readBytes(3);
+            return (($byte & 0x0F) << 24) | unpack('N', "\x00" . $rest)[1];
+        }
+        if (($byte & 0xF8) === 0xF0) {
+            return unpack('N', $this->readBytes(4))[1];
+        }
+
+        throw new RuntimeException(
+            'Longueur MikroTik invalide : 0x' . dechex($byte)
+        );
+    }
+
+    private function readBytes(int $n): string
+    {
+        $buffer = '';
+        while (strlen($buffer) < $n) {
+            $chunk = fread($this->socket, $n - strlen($buffer));
+
+            if ($chunk === false || $chunk === '') {
+                $info = stream_get_meta_data($this->socket);
+                if (!empty($info['timed_out'])) {
+                    throw new RuntimeException('Timeout de lecture MikroTik.');
+                }
+                if (feof($this->socket)) {
+                    throw new RuntimeException('Connexion MikroTik fermée.');
+                }
+                throw new RuntimeException('Lecture MikroTik échouée.');
+            }
+            $buffer .= $chunk;
+        }
+        return $buffer;
+    }
+
+    /**
+     * Lit une réponse complète jusqu'à !done ou !fatal.
+     */
+    private function readReply(): array
+    {
+        $reply = [];
+
+        while (true) {
+            $sentence = $this->readSentence();
+
+            if (empty($sentence)) {
+                continue;
+            }
+
+            $type       = array_shift($sentence);
+            $attributes = [];
+
+            foreach ($sentence as $word) {
+                if ($word === '' || $word[0] !== '=') {
+                    continue;
+                }
+                $rest  = substr($word, 1);
+                $eqPos = strpos($rest, '=');
+                if ($eqPos === false) {
+                    $attributes[$rest] = '';
+                } else {
+                    $attributes[substr($rest, 0, $eqPos)] = substr($rest, $eqPos + 1);
+                }
+            }
+
+            $reply[] = [
+                'type'       => $type,
+                'attributes' => $attributes,
+            ];
+
+            if ($type === '!done' || $type === '!fatal') {
+                return $reply;
+            }
+        }
+    }
+
+    /**
+     * @return string[]
+     */
+    private function readSentence(): array
+    {
+        $words = [];
+        while (true) {
+            $length = $this->readLength();
+            if ($length === 0) {
+                return $words;
+            }
+            $words[] = $this->readBytes($length);
+        }
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/VoucherService.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services;
+
+use App\Models\LotVoucher;
+use App\Models\Parametre;
+use App\Models\Voucher;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use InvalidArgumentException;
+
+class VoucherService
+{
+    private const CHIFFRES = '0123456789';
+    private const TENTATIVES_MAX = 2000;
+
+    public function __construct(
+        private MikroTikService $mikroTik,
+    ) {
+    }
+
+    // -----------------------------------------------------------------
+    // Génération en masse (façon Mikhmon : quantité + paramètres techniques)
+    // -----------------------------------------------------------------
+
+    /**
+     * @param array{
+     *   quantite:int, mode:string, longueur:int, prefixe?:string, jeu:string,
+     *   serveur?:string, profil?:string, duree?:int, limite_data_mo?:int, commentaire?:string
+     * } $p
+     */
+    public function genererEnMasse(array $p): LotVoucher
+    {
+        $quantite = (int) $p['quantite'];
+        if ($quantite < 1 || $quantite > 200) {
+            throw new InvalidArgumentException('La quantité doit être comprise entre 1 et 200.');
+        }
+
+        $mode     = $p['mode'] ?? 'distinct';
+        $longueur = max(3, min(8, (int) ($p['longueur'] ?? 4)));
+        $prefixe  = preg_replace('/\s+/', '', trim((string) ($p['prefixe'] ?? '')));
+        $jeu      = $this->jeuCaracteres($p['jeu'] ?? 'minuscules');
+        $serveur  = trim((string) ($p['serveur'] ?? '')) ?: null;
+        $profil   = trim((string) ($p['profil'] ?? '')) ?: null;
+        $duree    = (int) ($p['duree'] ?? 0);
+        $dataMo   = isset($p['limite_data_mo']) && $p['limite_data_mo'] !== '' ? (int) $p['limite_data_mo'] : null;
+        $commentaire = trim((string) ($p['commentaire'] ?? '')) ?: null;
+
+        $lot = DB::transaction(function () use (
+            $quantite, $mode, $longueur, $prefixe, $jeu, $serveur, $profil, $duree, $dataMo, $commentaire
+        ) {
+            $lot = LotVoucher::create([
+                'nom'              => 'Génération du ' . now()->format('d/m/Y H:i'),
+                'quantite_prevue'  => $quantite,
+                'montant_unitaire' => 0,
+                'duree_unitaire'   => $duree,
+                'quantite_generee' => 0,
+                'source'           => 'cyber_manager',
+            ]);
+
+            for ($i = 0; $i < $quantite; $i++) {
+                $tentatives = 0;
+                do {
+                    if (++$tentatives > self::TENTATIVES_MAX) {
+                        throw new InvalidArgumentException(
+                            'Espace de combinaisons insuffisant : augmentez la longueur ou changez le jeu de caractères.'
+                        );
+                    }
+                    $username = $prefixe . $this->genererChaine($longueur, $jeu);
+                } while (Voucher::where('username', $username)->exists());
+
+                $password = $mode === 'identique'
+                    ? $username
+                    : $this->genererMotDePasseChiffres($longueur, $username);
+
+                Voucher::create([
+                    'lot_voucher_id'      => $lot->id,
+                    'username'            => $username,
+                    'password'            => $password,
+                    'code'                => $username,
+                    'montant'             => 0,
+                    'duree'               => $duree,
+                    'etat'                => 'disponible',
+                    'source'              => 'cyber_manager',
+                    'type_voucher'        => Voucher::TYPE_TEMPORAIRE,
+                    'protege'             => false,
+                    'serveur'             => $serveur,
+                    'profil'              => $profil,
+                    'limite_data_mo'      => $dataMo,
+                    'description'         => $commentaire,
+                    'date_heure_creation' => now(),
+                ]);
+            }
+
+            $lot->update(['quantite_generee' => $quantite]);
+
+            return $lot->fresh();
+        });
+
+        // Règle 4 : Synchronisation groupée en UNE seule session MikroTik ultra-rapide
+        $vouchers = Voucher::where('lot_voucher_id', $lot->id)->get();
+        if ($this->mikroTik->estConfigure()) {
+            try {
+                $this->mikroTik->enSession(function () use ($vouchers) {
+                    foreach ($vouchers as $voucher) {
+                        $this->synchroniserVersMikroTik($voucher);
+                    }
+                });
+            } catch (\Throwable $e) {
+                Log::warning('Synchronisation groupée du lot échouée : ' . $e->getMessage());
+            }
+        }
+
+        return $lot;
+    }
+
+    private function jeuCaracteres(string $cle): string
+    {
+        return match ($cle) {
+            'majuscules'          => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+            'mixte'                => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
+            'minuscules_chiffres'  => 'abcdefghijklmnopqrstuvwxyz0123456789',
+            'majuscules_chiffres'  => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+            'mixte_chiffres'       => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+            default                => 'abcdefghijklmnopqrstuvwxyz',
+        };
+    }
+
+    private function genererChaine(int $longueur, string $car): string
+    {
+        $chaine = '';
+        for ($i = 0; $i < $longueur; $i++) {
+            $chaine .= $car[random_int(0, strlen($car) - 1)];
+        }
+        return $chaine;
+    }
+
+    private function genererMotDePasseChiffres(int $longueur, string $username): string
+    {
+        do {
+            $mdp = $this->genererChaine($longueur, self::CHIFFRES);
+        } while ($mdp === $username);
+
+        return $mdp;
+    }
+
+    // -----------------------------------------------------------------
+    // Ajout manuel
+    // -----------------------------------------------------------------
+
+    /**
+     * @param array{
+     *   username:string, password:string, nom?:string, reutilisable?:bool, protege?:bool,
+     *   serveur?:string, profil?:string, duree?:int, limite_data_mo?:int, commentaire?:string
+     * } $p
+     */
+    public function creerIdentifiantManuel(array $p): Voucher
+    {
+        $username = trim((string) $p['username']);
+        $password = trim((string) $p['password']);
+
+        if ($username === '' || $password === '') {
+            throw new InvalidArgumentException('Le username et le mot de passe sont obligatoires.');
+        }
+        if (Voucher::where('username', $username)->exists()) {
+            throw new InvalidArgumentException('Ce username existe déjà.');
+        }
+
+        $voucher = Voucher::create([
+            'username'            => $username,
+            'nom'                 => $p['nom'] ?? null,
+            'password'            => $password,
+            'code'                => $username,
+            'montant'             => 0,
+            'duree'               => (int) ($p['duree'] ?? 0),
+            'etat'                => 'disponible',
+            'source'              => 'manuel',
+            'type_voucher'        => !empty($p['reutilisable']) ? Voucher::TYPE_PERMANENT : Voucher::TYPE_TEMPORAIRE,
+            'protege'             => !empty($p['protege']),
+            'serveur'             => trim((string) ($p['serveur'] ?? '')) ?: null,
+            'profil'              => trim((string) ($p['profil'] ?? '')) ?: null,
+            'limite_data_mo'      => isset($p['limite_data_mo']) && $p['limite_data_mo'] !== '' ? (int) $p['limite_data_mo'] : null,
+            'description'         => trim((string) ($p['commentaire'] ?? '')) ?: null,
+            'date_heure_creation' => now(),
+        ]);
+
+        $this->synchroniserVersMikroTik($voucher);
+
+        return $voucher->fresh();
+    }
+
+    // -----------------------------------------------------------------
+    // Synchronisation MikroTik
+    // -----------------------------------------------------------------
+
+    public function synchroniserVersMikroTik(Voucher $voucher): bool
+    {
+        try {
+            $existing = $this->mikroTik->findHotspotUser($voucher->username);
+
+            if ($existing === null) {
+                $limiteUptime = (int) $voucher->duree > 0
+                    ? MikroTikService::formatUptime((int) $voucher->duree)
+                    : null;
+
+                $limiteData = (int) $voucher->limite_data_mo > 0
+                    ? (string) ((int) $voucher->limite_data_mo * 1024 * 1024)
+                    : null;
+
+                $this->mikroTik->createHotspotUser(
+                    username:        $voucher->username,
+                    password:        $voucher->password,
+                    profile:         $voucher->profil ?: config('mikrotik.hotspot_profile', 'default'),
+                    comment:         $voucher->description ?: (($voucher->estReutilisable() ? 'CM réutilisable #' : 'CM voucher #') . $voucher->id),
+                    limitUptime:     $limiteUptime,
+                    server:          $voucher->serveur,
+                    limitBytesTotal: $limiteData,
+                );
+
+                $existing = $this->mikroTik->findHotspotUser($voucher->username);
+            }
+
+            $voucher->update([
+                'mikrotik_id'         => $existing['.id'] ?? null,
+                'mikrotik_synced_at'  => now(),
+                'mikrotik_sync_error' => null,
+            ]);
+
+            return true;
+        } catch (\Throwable $e) {
+            Log::warning('Sync MikroTik échouée pour l’identifiant ' . $voucher->id, [
+                'username' => $voucher->username,
+                'error'    => $e->getMessage(),
+            ]);
+
+            $voucher->update(['mikrotik_sync_error' => $e->getMessage()]);
+
+            return false;
+        }
+    }
+
+    /** @return array{ok:int, ko:int, restants:int} */
+    public function synchroniserVouchersEnAttente(?int $limite = null): array
+    {
+        $query = Voucher::whereNull('mikrotik_synced_at')->orderBy('id');
+
+        if ($limite !== null && $limite > 0) {
+            $query->limit($limite);
+        }
+
+        $vouchers = $query->get();
+        if ($vouchers->isEmpty()) {
+            return ['ok' => 0, 'ko' => 0, 'restants' => 0];
+        }
+
+        $ok = 0;
+        $ko = 0;
+
+        // Synchronisation en UNE SEULE session pour les vouchers en attente
+        try {
+            $this->mikroTik->enSession(function () use ($vouchers, &$ok, &$ko) {
+                foreach ($vouchers as $voucher) {
+                    $this->synchroniserVersMikroTik($voucher) ? $ok++ : $ko++;
+                }
+            });
+        } catch (\Throwable $e) {
+            Log::warning('Échec de la session de synchronisation des vouchers : ' . $e->getMessage());
+        }
+
+        $restants = Voucher::whereNull('mikrotik_synced_at')->count();
+
+        return ['ok' => $ok, 'ko' => $ko, 'restants' => $restants];
+    }
+
+    // -----------------------------------------------------------------
+    // Protection
+    // -----------------------------------------------------------------
+
+    public function basculerProtection(Voucher $voucher): Voucher
+    {
+        $voucher->update(['protege' => !$voucher->protege]);
+
+        return $voucher->fresh();
+    }
+
+    // -----------------------------------------------------------------
+    // Suppression
+    // -----------------------------------------------------------------
+
+    public function supprimer(Voucher $voucher): void
+    {
+        if ($voucher->etat === 'en_cours') {
+            $this->deconnecterSiPossible($voucher);
+        }
+
+        try {
+            $this->mikroTik->deleteHotspotUser($voucher->username);
+        } catch (\Throwable $e) {
+            Log::warning('Suppression MikroTik échouée pour l’identifiant ' . $voucher->id, [
+                'username' => $voucher->username,
+                'error'    => $e->getMessage(),
+            ]);
+        }
+
+        $voucher->delete();
+    }
+
+    /**
+     * @param  int[]  $ids
+     * @param  bool   $inclureProteges  true après saisie du username (déprotection explicite)
+     * @return array{supprimes:int, proteges_ignores:int, echecs:int}
+     */
+    public function supprimerEnMasse(array $ids, bool $inclureProteges = false): array
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+        $resultat = ['supprimes' => 0, 'proteges_ignores' => 0, 'echecs' => 0];
+
+        $vouchers = Voucher::whereIn('id', $ids)->get();
+
+        try {
+            $this->mikroTik->enSession(function () use ($vouchers, $inclureProteges, &$resultat) {
+                foreach ($vouchers as $voucher) {
+                    if ($voucher->protege && !$inclureProteges) {
+                        $resultat['proteges_ignores']++;
+                        continue;
+                    }
+
+                    try {
+                        $this->supprimer($voucher);
+                        $resultat['supprimes']++;
+                    } catch (\Throwable $e) {
+                        Log::warning('Suppression en masse échouée', [
+                            'voucher_id' => $voucher->id,
+                            'error'      => $e->getMessage(),
+                        ]);
+                        $resultat['echecs']++;
+                    }
+                }
+            });
+        } catch (\Throwable) {
+            // Repli individuel si la session globale échoue
+            foreach ($vouchers as $voucher) {
+                if ($voucher->protege && !$inclureProteges) continue;
+                try {
+                    $this->supprimer($voucher);
+                    $resultat['supprimes']++;
+                } catch (\Throwable) {
+                    $resultat['echecs']++;
+                }
+            }
+        }
+
+        return $resultat;
+    }
+
+    private function deconnecterSiPossible(Voucher $voucher): void
+    {
+        $session = $voucher->sessions()->where('etat', 'en_cours')->latest('id')->first();
+        $mac = $session->client_mac ?? $voucher->appareilWifi?->adresse_mac;
+
+        if ($mac === null) {
+            return;
+        }
+
+        try {
+            $this->mikroTik->disconnectHotspotActiveByMac($mac);
+        } catch (\Throwable $e) {
+            Log::warning('Déconnexion MikroTik échouée avant suppression de l’identifiant ' . $voucher->id, [
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Statistiques
+    // -----------------------------------------------------------------
+
+    /** @return array<string,int|string> */
+    public function statistiques(): array
+    {
+        $parEtat = Voucher::query()->selectRaw('etat, COUNT(*) as n')->groupBy('etat')->pluck('n', 'etat');
+
+        return [
+            'total'            => (int) $parEtat->sum(),
+            'disponible'       => (int) ($parEtat['disponible'] ?? 0),
+            'en_cours'         => (int) ($parEtat['en_cours'] ?? 0),
+            'utilise'          => (int) ($parEtat['utilise'] ?? 0),
+            'proteges'         => Voucher::where('protege', true)->count(),
+            'non_sync'         => Voucher::whereNull('mikrotik_synced_at')->count(),
+            'pool_disponibles' => Voucher::porteeTemporaires()->porteeDisponibles()->count(),
+            'pool_seuil'       => (int) config('mikrotik.voucher_pool_seuil', 10),
+            'pool_taille'      => (int) config('mikrotik.voucher_pool_taille', 40),
+            'pool_mode'        => Parametre::get('hotspot_pool_mode', 'auto'),
+        ];
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Models/Voucher.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+
+class Voucher extends Model
+{
+    /** Réutilisable (revient "disponible" après chaque session) ou usage unique. */
+    public const TYPE_TEMPORAIRE = 'temporaire';
+    public const TYPE_PERMANENT  = 'permanent';
+
+    /** États HotSpot : rien d'autre que ça. */
+    public const ETATS = ['disponible', 'en_cours', 'utilise'];
+
+    protected $fillable = [
+        'lot_voucher_id',
+        'username',
+        'nom',
+        'password',
+        'code',
+        'montant',
+        'duree',
+        'etat',
+        'source',
+        'type_voucher',
+        'protege',
+        'serveur',          // ← AJOUTÉ
+        'profil',           // ← AJOUTÉ
+        'limite_data_mo',   // ← AJOUTÉ
+        'appareil_wifi_id',
+        'mikrotik_id',
+        'date_heure_creation',
+        'date_heure_utilisation',
+        'date_heure_expiration',
+        'derniere_synchronisation',
+        'description',
+        'mikrotik_synced_at',
+        'mikrotik_sync_error',
+    ];
+
+    protected $casts = [
+        'montant' => 'integer',
+        'duree' => 'integer',
+        'protege' => 'boolean',
+        'limite_data_mo' => 'integer',   // ← AJOUTÉ
+        'date_heure_creation' => 'datetime',
+        'date_heure_utilisation' => 'datetime',
+        'date_heure_expiration' => 'datetime',
+        'derniere_synchronisation' => 'datetime',
+        'mikrotik_synced_at' => 'datetime',
+        'mikrotik_sync_error' => 'string',
+    ];
+
+    protected static function booted(): void
+    {
+        // SQLite ne crée pas la clé étrangère ajoutée après coup : on remet voucher_id à null à la main.
+        static::deleting(function (Voucher $voucher) {
+            Session::where('voucher_id', $voucher->id)->update(['voucher_id' => null]);
+        });
+    }
+
+    // -----------------------------------------------------------------
+    // Relations
+    // -----------------------------------------------------------------
+
+    public function lot(): BelongsTo
+    {
+        return $this->belongsTo(LotVoucher::class, 'lot_voucher_id');
+    }
+
+    public function session(): HasOne
+    {
+        return $this->hasOne(Session::class, 'voucher_id');
+    }
+
+    /** Toutes les sessions Wi-Fi ouvertes avec cet identifiant (réutilisable : plusieurs). */
+    public function sessions(): HasMany
+    {
+        return $this->hasMany(Session::class, 'voucher_id');
+    }
+
+    public function appareilWifi(): BelongsTo
+    {
+        return $this->belongsTo(AppareilWifi::class, 'appareil_wifi_id');
+    }
+
+    // -----------------------------------------------------------------
+    // Scopes
+    // -----------------------------------------------------------------
+
+    public function scopePorteeTemporaires(Builder $query): Builder
+    {
+        return $query->where('type_voucher', self::TYPE_TEMPORAIRE);
+    }
+
+    public function scopePorteePermanents(Builder $query): Builder
+    {
+        return $query->where('type_voucher', self::TYPE_PERMANENT);
+    }
+
+    public function scopePorteeDisponibles(Builder $query): Builder
+    {
+        return $query->where('etat', 'disponible');
+    }
+
+    /**
+     * Filtres de la liste HotSpot.
+     * @param array<string,mixed> $f  etat, q, reutilisable (oui/non), protege (oui/non), sync, lot
+     */
+    public function scopeFiltrer(Builder $query, array $f): Builder
+    {
+        $etat = $f['etat'] ?? null;
+        if (in_array($etat, self::ETATS, true)) {
+            $query->where('etat', $etat);
+        }
+
+        $q = trim((string) ($f['q'] ?? ''));
+        if ($q !== '') {
+            $terme = addcslashes(mb_substr($q, 0, 64), '%_\\');
+            $query->where(function (Builder $w) use ($terme) {
+                $w->where('username', 'like', "%{$terme}%")
+                  ->orWhere('nom', 'like', "%{$terme}%");
+            });
+        }
+
+        $reutilisable = $f['reutilisable'] ?? null;
+        if ($reutilisable === 'oui') {
+            $query->where('type_voucher', self::TYPE_PERMANENT);
+        } elseif ($reutilisable === 'non') {
+            $query->where('type_voucher', self::TYPE_TEMPORAIRE);
+        }
+
+        $protege = $f['protege'] ?? null;
+        if ($protege === 'oui') {
+            $query->where('protege', true);
+        } elseif ($protege === 'non') {
+            $query->where('protege', false);
+        }
+
+        $sync = $f['sync'] ?? null;
+        if ($sync === 'synced') {
+            $query->whereNotNull('mikrotik_synced_at');
+        } elseif ($sync === 'not_synced') {
+            $query->whereNull('mikrotik_synced_at');
+        }
+
+        $lot = $f['lot'] ?? null;
+        if ($lot !== null && $lot !== '') {
+            $query->where('lot_voucher_id', (int) $lot);
+        }
+
+        return $query;
+    }
+
+    // -----------------------------------------------------------------
+    // Métier
+    // -----------------------------------------------------------------
+
+    /** Revient "disponible" après chaque session, au lieu de passer "utilise". */
+    public function estReutilisable(): bool
+    {
+        return $this->type_voucher === self::TYPE_PERMANENT;
+    }
+
+    public function iconeAppareil(): string
+    {
+        return match ($this->appareilWifi?->type_appareil) {
+            'telephone' => 'phone',
+            'tablette'  => 'tablet',
+            default     => 'desktop',
+        };
+    }
+
+    /** Volume total consommé (toutes sessions), lisible. Nécessite withSum('sessions as volume_total_octets','volume_total'). */
+    public function volumeLisible(): string
+    {
+        $octets = (int) ($this->volume_total_octets ?? 0);
+
+        if ($octets <= 0) {
+            return '—';
+        }
+
+        $unites = ['o', 'Ko', 'Mo', 'Go'];
+        $i = 0;
+        $valeur = $octets;
+
+        while ($valeur >= 1024 && $i < count($unites) - 1) {
+            $valeur /= 1024;
+            $i++;
+        }
+
+        return ($i === 0 ? (int) $valeur : round($valeur, 1)) . ' ' . $unites[$i];
+    }
+
+    // -----------------------------------------------------------------
+    // Machine à états — 3 valeurs seulement
+    // -----------------------------------------------------------------
+
+    /**
+     * Ouverture / poursuite d'une session. Rattache l'appareil :
+     *  - usage unique : dernier appareil ayant utilisé l'identifiant ;
+     *  - réutilisable  : premier appareil (jamais écrasé).
+     */
+    public function marquerEnCours(?AppareilWifi $appareil = null): bool
+    {
+        if (!in_array($this->etat, ['disponible', 'en_cours', 'utilise'], true)) {
+            return false;
+        }
+
+        $maj = ['etat' => 'en_cours'];
+
+        if ($this->date_heure_utilisation === null) {
+            $maj['date_heure_utilisation'] = now();
+        }
+
+        if ($appareil !== null) {
+            $rattacher = $this->estReutilisable()
+                ? $this->appareil_wifi_id === null
+                : $this->appareil_wifi_id !== $appareil->id;
+
+            if ($rattacher) {
+                $maj['appareil_wifi_id'] = $appareil->id;
+            }
+        }
+
+        $this->update($maj);
+
+        return true;
+    }
+
+    /** Fin de session d'un identifiant à usage unique. */
+    public function marquerUtilise(): bool
+    {
+        return $this->changerEtat(['en_cours'], 'utilise');
+    }
+
+    /** Fin de session d'un identifiant réutilisable : retour à disponible. */
+    public function marquerDisponible(): bool
+    {
+        return $this->changerEtat(['en_cours'], 'disponible');
+    }
+
+    private function changerEtat(array $depuis, string $vers): bool
+    {
+        if (!in_array($this->etat, $depuis, true)) {
+            return false;
+        }
+
+        $this->update(['etat' => $vers]);
+
+        return true;
+    }
+
+    // -----------------------------------------------------------------
+    // Présentation
+    // -----------------------------------------------------------------
+
+    public function couleurEtat(): string
+    {
+        return match ($this->etat) {
+            'disponible' => 'emerald',
+            'en_cours'   => 'amber',
+            'utilise'    => 'slate',
+            default      => 'slate',
+        };
+    }
+
+    public function libelleEtat(): string
+    {
+        return match ($this->etat) {
+            'disponible' => 'Disponible',
+            'en_cours'   => 'En cours',
+            'utilise'    => 'Utilisé',
+            default      => (string) $this->etat,
+        };
+    }
+
+    /** Couleur de fond de la ligne dans le tableau, selon l'état. */
+    public function classeLigne(): string
+    {
+        return match ($this->etat) {
+            'en_cours' => 'bg-amber-50',
+            'utilise'  => 'bg-slate-100',
+            default    => 'bg-white', // disponible
+        };
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Models/AppareilWifi.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Arr;
+use InvalidArgumentException;
+
+class AppareilWifi extends Model
+{
+    protected $table = 'appareils_wifi';
+
+    public const TYPES = ['telephone', 'ordinateur', 'tablette', 'inconnu'];
+
+    protected $fillable = [
+        'adresse_mac',
+        'adresse_ip',
+        'host_name',
+        'nom_affichage',   // ← AJOUTÉ : nom personnalisé choisi par le personnel
+        'type_appareil',
+        'fabricant',
+        'modele',
+        'systeme',
+        'user_agent',
+        'premiere_connexion',
+        'derniere_connexion',
+    ];
+
+    protected $casts = [
+        'premiere_connexion' => 'datetime',
+        'derniere_connexion' => 'datetime',
+    ];
+
+
+    protected static function booted(): void
+    {
+        static::deleting(function (AppareilWifi $appareil) {
+            Session::where('appareil_wifi_id', $appareil->id)->update(['appareil_wifi_id' => null]);
+            Voucher::where('appareil_wifi_id', $appareil->id)->update(['appareil_wifi_id' => null]);
+        });
+    }
+
+    public function sessions(): HasMany
+    {
+        return $this->hasMany(Session::class, 'appareil_wifi_id');
+    }
+
+    /**
+     * Normalise une MAC au format AA:BB:CC:DD:EE:FF.
+     * Retourne null si la valeur n'est pas une MAC valide (12 hexa).
+     */
+    public static function normaliserMac(?string $mac): ?string
+    {
+        if ($mac === null) {
+            return null;
+        }
+
+        $hex = strtoupper(preg_replace('/[^0-9A-Fa-f]/', '', $mac));
+
+        if (strlen($hex) !== 12) {
+            return null;
+        }
+
+        return implode(':', str_split($hex, 2));
+    }
+
+    /**
+     * Retrouve l'appareil par sa MAC, ou le crée.
+     *
+     * - Les attributs vides/null ne PEUVENT PAS écraser une valeur existante.
+     * - Un type "inconnu" n'écrase jamais un type déjà connu.
+     * - Ne touche pas derniere_connexion sur un appareil existant
+     *   (voir toucherDerniereConnexion()).
+     *
+     * @param  array<string,mixed>  $attrs  adresse_ip, host_name, type_appareil,
+     *                                      fabricant, modele, systeme, user_agent
+     */
+    public static function trouverOuCreerParMac(string $mac, array $attrs = []): self
+    {
+        $macNormalisee = self::normaliserMac($mac);
+
+        if ($macNormalisee === null) {
+            throw new InvalidArgumentException("Adresse MAC invalide : {$mac}");
+        }
+
+        $attrs = Arr::only($attrs, [
+            'adresse_ip', 'host_name', 'type_appareil',
+            'fabricant', 'modele', 'systeme', 'user_agent',
+            'nom_affichage',   // ← AJOUTÉ : on autorise aussi ce champ à être passé
+        ]);
+
+        $attrs = array_filter($attrs, fn ($v) => $v !== null && $v !== '');
+
+        if (
+            isset($attrs['type_appareil'])
+            && (
+                $attrs['type_appareil'] === 'inconnu'
+                || !in_array($attrs['type_appareil'], self::TYPES, true)
+            )
+        ) {
+            unset($attrs['type_appareil']);
+        }
+
+        $appareil = self::where('adresse_mac', $macNormalisee)->first();
+
+        if ($appareil === null) {
+            try {
+                return self::create(array_merge(
+                    ['type_appareil' => 'inconnu'],
+                    $attrs,
+                    [
+                        'adresse_mac'        => $macNormalisee,
+                        'premiere_connexion' => now(),
+                        'derniere_connexion' => now(),
+                    ]
+                ));
+            } catch (QueryException $e) {
+                // Course critique : un autre process vient de le créer
+                $appareil = self::where('adresse_mac', $macNormalisee)->first();
+
+                if ($appareil === null) {
+                    throw $e;
+                }
+            }
+        }
+
+        $appareil->fill($attrs);
+
+        if ($appareil->isDirty()) {
+            $appareil->save();
+        }
+
+        return $appareil;
+    }
+
+    /**
+     * Met à jour la date de dernière connexion (et la première si absente).
+     */
+    public function toucherDerniereConnexion(): void
+    {
+        $maintenant = now();
+
+        $this->derniere_connexion = $maintenant;
+
+        if ($this->premiere_connexion === null) {
+            $this->premiere_connexion = $maintenant;
+        }
+
+        $this->save();
+    }
+
+    /**
+     * Nom affiché dans l'interface, par ordre de priorité :
+     *  1. nom_affichage : choisi manuellement par le personnel (fiable à 100%) ;
+     *  2. host_name : gardé seulement s'il semble parlant (on écarte les
+     *     identifiants génériques type "android-1339b7ea..." qui ne disent rien) ;
+     *  3. repli générique + 4 derniers caractères de la MAC, en attendant
+     *     qu'on le renomme depuis le tableau.
+     */
+    public function libelle(): string
+    {
+        if (!empty($this->nom_affichage)) {
+            return $this->nom_affichage;
+        }
+
+        $h = $this->host_name;
+        $generique = $h !== null && preg_match('/^(android|localhost|iphone|ipad|unknown)[-_]?[0-9a-f]{4,}$/i', $h);
+
+        if ($h !== null && $h !== '' && !$generique && mb_strlen($h) >= 3) {
+            return str_replace(['-', '_'], ' ', $h);
+        }
+
+        $libelleType = match ($this->type_appareil) {
+            'telephone'  => 'Téléphone',
+            'tablette'   => 'Tablette',
+            'ordinateur' => 'Ordinateur',
+            default      => 'Appareil',
+        };
+
+        $suffixe = $this->adresse_mac ? substr(str_replace(':', '', $this->adresse_mac), -4) : '????';
+
+        return "{$libelleType} · {$suffixe}";
+    }
+}
+
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/WifiSessionService.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services;
+
+use App\Models\AppareilWifi;
+use App\Models\Session;
+use App\Models\Voucher;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+
+class WifiSessionService
+{
+    private const CLE_VERROU          = 'wifi_sync_verrou';
+    private const CLE_DERNIERE_SYNC   = 'wifi_sync_derniere_tentative';
+    private const CLE_ETAT_ROUTEUR    = 'wifi_sync_etat_routeur';
+    private const CLE_MACS_ACTIVES    = 'wifi_sync_macs_actives';
+    private const MACS_ACTIVES_AGE_MAX = 20;
+    private const PREFIXE_ABSENCE     = 'wifi_absence_session_';
+    private const PREFIXE_MAC_SANS_FIL = 'wifi_mac_sans_fil_';
+    private const PREFIXE_APPAREIL    = 'wifi_appareil_rafraichi_';
+    private const PREFIXE_VOLUME_BASE = 'wifi_volume_base_session_';
+
+    private const ABSENCE_SYNCS_MIN = 1;
+    private const ABSENCE_SECONDES_MIN = 0;
+    private const RELECTURE_PAUSE_US = 300000;
+
+    private const ETATS_OUVERTS = [
+        Session::WIFI_CONNECTE,
+        Session::WIFI_DECONNECTE,
+        Session::WIFI_EN_PAUSE,
+    ];
+
+    private ?array $baux = null;
+    private ?array $regTable = null;
+    private ?array $wireless = null;
+
+    public function __construct(private MikroTikService $mikroTik) {}
+
+    public function synchroniserSiNecessaire(int $ageMaxSecondes = 2): ?array
+    {
+        if (!$this->mikroTik->estConfigure()) {
+            return null;
+        }
+
+        $etat = Cache::get(self::CLE_ETAT_ROUTEUR);
+        if (is_array($etat) && empty($etat['ok'])) {
+            $ageMaxSecondes = max($ageMaxSecondes, 10);
+        }
+
+        $derniere = Cache::get(self::CLE_DERNIERE_SYNC);
+        if ($derniere && (now()->getTimestamp() - (int) $derniere) < $ageMaxSecondes) {
+            return null;
+        }
+
+        return $this->synchroniser();
+    }
+
+    public function synchroniser(): array
+    {
+        if (!$this->mikroTik->estConfigure()) {
+            return ['ouvertes' => 0, 'maj' => 0, 'fermees' => 0, 'erreur' => null, 'ignoree' => true];
+        }
+
+        $verrou = Cache::lock(self::CLE_VERROU, 30);
+
+        if (!$verrou->get()) {
+            return ['ouvertes' => 0, 'maj' => 0, 'fermees' => 0, 'erreur' => null, 'ignoree' => true];
+        }
+
+        try {
+            return $this->executerSynchro();
+        } finally {
+            $verrou->release();
+        }
+    }
+
+    public function etatSynchro(): array
+    {
+        if (!$this->mikroTik->estConfigure()) {
+            return [
+                'ok'     => true,
+                'at'     => null,
+                'erreur' => null,
+            ];
+        }
+
+        $e = Cache::get(self::CLE_ETAT_ROUTEUR);
+
+        return [
+            'ok'     => (bool) ($e['ok'] ?? true),
+            'at'     => isset($e['at']) ? Carbon::createFromTimestamp((int) $e['at'])->toIso8601String() : null,
+            'erreur' => $e['erreur'] ?? null,
+        ];
+    }
+
+    public function macsEncoreActives(): ?array
+    {
+        $etat = Cache::get(self::CLE_ETAT_ROUTEUR);
+        if (is_array($etat) && empty($etat['ok'])) return null;
+
+        $d = Cache::get(self::CLE_MACS_ACTIVES);
+        if (!is_array($d) || !isset($d['at'], $d['macs'])) return null;
+
+        if ((now()->getTimestamp() - (int) $d['at']) > self::MACS_ACTIVES_AGE_MAX) return null;
+
+        return (array) $d['macs'];
+    }
+
+    private function executerSynchro(): array
+    {
+        $this->baux     = null;
+        $this->regTable = null;
+        $this->wireless = null;
+
+        Cache::put(self::CLE_DERNIERE_SYNC, now()->getTimestamp(), 300);
+
+        try {
+            $actives = $this->mikroTik->listHotspotActive();
+        } catch (\Throwable $e) {
+            Log::warning('Sync Wi-Fi : MikroTik injoignable', ['error' => $e->getMessage()]);
+            // Raccourci à 10 s au lieu de 3600 s (1 heure) : élimine les faux blocages d'écran
+            Cache::put(self::CLE_ETAT_ROUTEUR, [
+                'ok' => false, 'at' => now()->getTimestamp(), 'erreur' => $e->getMessage(),
+            ], 10);
+
+            return ['ouvertes' => 0, 'maj' => 0, 'fermees' => 0, 'erreur' => $e->getMessage()];
+        }
+
+        Cache::put(self::CLE_ETAT_ROUTEUR, [
+            'ok' => true, 'at' => now()->getTimestamp(), 'erreur' => null,
+        ], 300);
+
+        $this->chargerPresenceSansFil();
+
+        $actives = $this->actifsCanoniques($actives);
+
+        $ouvertes      = 0;
+        $maj           = 0;
+        $idsPresents   = [];
+        $macsPresentes = [];
+
+        foreach ($actives as $active) {
+            $activeId = $active['.id'] ?? null;
+            if (!$activeId) continue;
+
+            $present = $this->estPresent($active);
+            if ($present) {
+                $idsPresents[] = $activeId;
+
+                $macPresente = AppareilWifi::normaliserMac($active['mac-address'] ?? null);
+                if ($macPresente) $macsPresentes[] = $macPresente;
+            }
+
+            try {
+                $r = $this->traiterActive($active, $present);
+                if ($r === 'ouverte') $ouvertes++;
+                elseif ($r === 'maj') $maj++;
+            } catch (\Throwable $e) {
+                Log::warning('Sync Wi-Fi : entrée ignorée', [
+                    'active_id' => $activeId,
+                    'error'     => $e->getMessage(),
+                ]);
+            }
+        }
+
+        $fermees = $this->marquerSessionsDisparues($idsPresents);
+
+        Cache::put(self::CLE_MACS_ACTIVES, [
+            'at'   => now()->getTimestamp(),
+            'macs' => array_values(array_unique($macsPresentes)),
+        ], 120);
+
+        return ['ouvertes' => $ouvertes, 'maj' => $maj, 'fermees' => $fermees, 'erreur' => null];
+    }
+
+    private function actifsCanoniques(array $actives): array
+    {
+        $resultat = [];
+        $groupes  = [];
+
+        foreach ($actives as $a) {
+            $mac = AppareilWifi::normaliserMac($a['mac-address'] ?? null);
+            if ($mac === null) {
+                $resultat[] = $a;
+                continue;
+            }
+            $groupes[$mac][] = $a;
+        }
+
+        foreach ($groupes as $mac => $liste) {
+            if (count($liste) > 1) {
+                usort($liste, fn ($x, $y) =>
+                    $this->parseUptime($x['uptime'] ?? '0s') <=> $this->parseUptime($y['uptime'] ?? '0s'));
+
+                Log::info('Sync Wi-Fi : plusieurs entrées MikroTik pour une même MAC, la plus récente est retenue', [
+                    'mac'     => $mac,
+                    'retenue' => $liste[0]['.id'] ?? null,
+                ]);
+            }
+            $resultat[] = $liste[0];
+        }
+
+        return $resultat;
+    }
+
+    private function chargerPresenceSansFil(): void
+    {
+        $this->regTable = null;
+
+        try {
+            $table = [];
+            foreach ($this->mikroTik->listWirelessRegistrationTable() as $r) {
+                $m = AppareilWifi::normaliserMac($r['mac-address'] ?? null);
+                if (!$m) continue;
+                $table[$m] = $r;
+                Cache::add(self::PREFIXE_MAC_SANS_FIL . str_replace(':', '', $m), 1, 604800);
+            }
+            $this->regTable = $table;
+        } catch (\Throwable $e) {
+            $this->regTable = null;
+        }
+    }
+
+    private function estPresent(array $active): bool
+    {
+        if ($this->regTable === null) return true;
+
+        $mac = AppareilWifi::normaliserMac($active['mac-address'] ?? null);
+        if (!$mac) return true;
+
+        if (isset($this->regTable[$mac])) return true;
+
+        return !Cache::has(self::PREFIXE_MAC_SANS_FIL . str_replace(':', '', $mac));
+    }
+
+    private function traiterActive(array $active, bool $present): ?string
+    {
+        $activeId = $active['.id'];
+        $mac      = AppareilWifi::normaliserMac($active['mac-address'] ?? null);
+        $username = (($active['user'] ?? '') !== '') ? $active['user'] : null;
+
+        // 1) Session OUVERTE correspondante
+        $candidats = $this->sessionsOuvertesCorrespondantes($active, $activeId, $mac, $username);
+
+        if ($candidats->isNotEmpty()) {
+            $session  = $candidats->first();
+            $doublons = $candidats->slice(1);
+
+            if ($doublons->isNotEmpty()) {
+                $this->fusionner($session, $doublons);
+            }
+
+            if (!$present) return null;
+
+            $this->mettreAJour($session, $active);
+            return 'maj';
+        }
+
+        if (!$present) return null;
+
+        // 2) Aucune session ouverte. Si une session TERMINÉE existe pour le
+        //    même appareil + voucher, on rattache le nouvel .id SANS créer
+        //    de nouvelle ligne. L'état reste "terminé" : le responsable
+        //    décidera de cliquer "Continuer" ou de supprimer.
+        $terminee = $this->sessionTermineeARattacher($active, $activeId, $mac, $username);
+        if ($terminee) {
+            $terminee->mikrotik_active_id = $activeId;
+            $terminee->client_ip = $active['address'] ?? $terminee->client_ip;
+            $terminee->client_mac = $active['mac-address'] ?? $terminee->client_mac;
+            $terminee->derniere_sync_at = now();
+            $terminee->save();
+            return null;
+        }
+
+        // 3) Vraie nouvelle connexion → nouvelle session.
+        $this->creer($active);
+        return 'ouverte';
+    }
+
+    private function sessionsOuvertesCorrespondantes(array $active, string $activeId, ?string $mac, ?string $username): Collection
+    {
+        $limite = now()->subMinutes($this->fenetreRepriseMinutes());
+
+        return $this->requeteParIdOuMac($activeId, $active, self::ETATS_OUVERTS)
+            ->orderBy('date_heure_debut')
+            ->orderBy('id')
+            ->get()
+            ->filter(function (Session $s) use ($activeId, $mac, $username, $limite) {
+                if (!$this->correspond($s, $activeId, $mac, $username)) return false;
+
+                $memeId = (string) $s->mikrotik_active_id === (string) $activeId;
+                if (!$memeId
+                    && $s->etat_wifi === Session::WIFI_DECONNECTE
+                    && $s->deconnecte_at
+                    && $s->deconnecte_at->lt($limite)) {
+                    return false;
+                }
+                return true;
+            })
+            ->values();
+    }
+
+    private function sessionTermineeARattacher(array $active, string $activeId, ?string $mac, ?string $username): ?Session
+    {
+        if ($mac === null) return null;
+
+        $terminees = $this->requeteParIdOuMac($activeId, $active, [Session::WIFI_TERMINE])
+            ->orderByDesc('date_heure_fin_reelle')
+            ->orderByDesc('id')
+            ->limit(5)
+            ->get();
+
+        foreach ($terminees as $t) {
+            if ($this->correspond($t, $activeId, $mac, $username)) {
+                return $t;
+            }
+        }
+        return null;
+    }
+
+    private function requeteParIdOuMac(string $activeId, array $active, array $etats)
+    {
+        $macBrute = $active['mac-address'] ?? null;
+        $macNorm  = AppareilWifi::normaliserMac($macBrute);
+        $macs     = array_values(array_unique(array_filter([$macBrute, $macNorm])));
+
+        return Session::where('type_session', 'wifi')
+            ->whereIn('etat_wifi', $etats)
+            ->where(function ($q) use ($activeId, $macs) {
+                $q->where('mikrotik_active_id', $activeId);
+                if (!empty($macs)) {
+                    $q->orWhereIn('client_mac', $macs);
+                }
+            });
+    }
+
+    private function correspond(Session $s, string $activeId, ?string $mac, ?string $username): bool
+    {
+        $macSession = AppareilWifi::normaliserMac($s->client_mac);
+
+        if ((string) $s->mikrotik_active_id === (string) $activeId) {
+            return $mac === null || $macSession === null || $macSession === $mac;
+        }
+
+        if ($mac === null || $macSession !== $mac) return false;
+
+        return (($s->hotspot_username ?: null) === $username);
+    }
+
+    private function fenetreRepriseMinutes(): int
+    {
+        return max(1, (int) config('mikrotik.wifi_reprise_minutes', 60));
+    }
+
+    private function fusionner(Session $garde, Collection $doublons): void
+    {
+        foreach ($doublons as $d) {
+            if (!$garde->alarme_active && $d->alarme_active) {
+                foreach ([
+                    'alarme_active', 'alarme_type', 'alarme_duree_minutes', 'alarme_montant',
+                    'alarme_fin_prevue', 'alarme_declenchee_at', 'alarme_message',
+                    'alarme_historique', 'alarme_secondes_restantes',
+                ] as $champ) {
+                    $garde->{$champ} = $d->{$champ};
+                }
+            }
+            if (empty($garde->remarque) && !empty($d->remarque)) {
+                $garde->remarque = $d->remarque;
+            }
+
+            Log::info('Sync Wi-Fi : doublon de session fusionné', [
+                'garde'    => $garde->id,
+                'supprime' => $d->id,
+            ]);
+
+            Cache::forget(self::PREFIXE_ABSENCE . $d->id);
+            Cache::forget(self::PREFIXE_VOLUME_BASE . $d->id);
+            $d->delete();
+        }
+
+        if ($garde->isDirty()) $garde->save();
+    }
+
+    private function creer(array $active): Session
+    {
+        $username = $active['user'] ?? null;
+        $voucher  = $username ? Voucher::where('username', $username)->first() : null;
+
+        $appareil = $this->resoudreAppareil($active);
+        $ssid     = $this->resoudreSsid($active);
+
+        $uptimeSecondes = $this->parseUptime($active['uptime'] ?? '0s');
+        $debut = now()->subSeconds($uptimeSecondes);
+
+        $montantTotal = $voucher?->montant ?? 0;
+
+        $session = Session::create(array_merge([
+            'poste_id'              => null,
+            'voucher_id'            => $voucher?->id,
+            'type_session'          => 'wifi',
+            'date_heure_debut'      => $debut,
+            'date_heure_fin_prevue' => null,
+            'duree_prevue'          => 0,
+            'duree_consommee'       => 0,
+            'temps_restant'         => 0,
+            'duree_suspension'      => 0,
+            'montant_initial'       => $montantTotal,
+            'montant_recharge'      => 0,
+            'montant_total'         => $montantTotal,
+            'montant_consomme'      => 0,
+            'montant_restant'       => $montantTotal,
+            'montant_a_reverser'    => 0,
+            'etat'                  => 'en_cours',
+            'etat_wifi'             => Session::WIFI_CONNECTE,
+            'mikrotik_active_id'    => $active['.id'] ?? null,
+            'hotspot_username'      => $username,
+            'client_mac'            => $active['mac-address'] ?? null,
+            'client_ip'             => $active['address']     ?? null,
+            'ssid'                  => $ssid,
+            'appareil_wifi_id'      => $appareil?->id,
+            'derniere_sync_at'      => now(),
+        ], $this->calculerVolumes($active)));
+
+        if ($voucher) {
+            try {
+                $voucher->marquerEnCours($appareil);
+            } catch (\Throwable $e) {
+                Log::warning('Impossible de marquer le voucher en cours', [
+                    'voucher_id' => $voucher->id,
+                    'error'      => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return $session;
+    }
+
+    private function mettreAJour(Session $session, array $active): void
+    {
+        Cache::forget(self::PREFIXE_ABSENCE . $session->id);
+
+        $nouvelId = $active['.id'] ?? null;
+        if ($nouvelId && (string) $session->mikrotik_active_id !== (string) $nouvelId) {
+            Cache::put(self::PREFIXE_VOLUME_BASE . $session->id, [
+                'entree' => (int) $session->volume_entree,
+                'sortie' => (int) $session->volume_sortie,
+            ], 604800);
+
+            $session->mikrotik_active_id = $nouvelId;
+        }
+
+        if ($session->etat_wifi === Session::WIFI_DECONNECTE) {
+            $dureeHorsLigne = $session->deconnecte_at
+                ? max(0, now()->getTimestamp() - $session->deconnecte_at->getTimestamp())
+                : 0;
+
+            $session->duree_hors_ligne_secondes = (int) $session->duree_hors_ligne_secondes + $dureeHorsLigne;
+            $session->etat_wifi     = Session::WIFI_CONNECTE;
+            $session->reconnecte_at = now();
+            $session->deconnecte_at = null;
+
+            if ($session->alarme_active && $session->alarme_secondes_restantes > 0) {
+                $session->alarme_fin_prevue = now()->addSeconds($session->alarme_secondes_restantes);
+                $session->alarme_secondes_restantes = null;
+            }
+        }
+
+        $session->client_ip        = $active['address']     ?? $session->client_ip;
+        $session->client_mac       = $active['mac-address'] ?? $session->client_mac;
+        $session->derniere_sync_at = now();
+
+        $mac = AppareilWifi::normaliserMac($active['mac-address'] ?? null);
+        $rafraichir = !$session->appareil_wifi_id
+            || ($mac && Cache::add(self::PREFIXE_APPAREIL . str_replace(':', '', $mac), 1, 60));
+
+        if ($rafraichir && ($app = $this->resoudreAppareil($active))) {
+            $session->appareil_wifi_id = $app->id;
+        }
+
+        if (empty($session->ssid)) {
+            $session->ssid = $this->resoudreSsid($active);
+        }
+
+        if ($session->etat_wifi === Session::WIFI_CONNECTE) {
+            $vol  = $this->calculerVolumes($active);
+            $base = Cache::get(self::PREFIXE_VOLUME_BASE . $session->id);
+            $baseEntree = is_array($base) ? (int) ($base['entree'] ?? 0) : 0;
+            $baseSortie = is_array($base) ? (int) ($base['sortie'] ?? 0) : 0;
+
+            $session->volume_entree = $vol['volume_entree'] + $baseEntree;
+            $session->volume_sortie = $vol['volume_sortie'] + $baseSortie;
+            $session->volume_total  = $session->volume_entree + $session->volume_sortie;
+            $session->duree_consommee = (int) floor($session->secondesConsommees() / 60);
+        }
+
+        $session->save();
+    }
+
+    private function marquerSessionsDisparues(array $idsPresents): int
+    {
+        $query = Session::where('type_session', 'wifi')
+            ->where('etat_wifi', Session::WIFI_CONNECTE)
+            ->whereNotNull('mikrotik_active_id');
+
+        if (!empty($idsPresents)) {
+            $query->whereNotIn('mikrotik_active_id', $idsPresents);
+        }
+
+        $candidats = $query->get();
+        if ($candidats->isEmpty()) return 0;
+
+        $relecture = $this->relireEtatActuel();
+        if ($relecture === null) return 0;
+
+        $n = 0;
+        $maintenant = now()->getTimestamp();
+
+        foreach ($candidats as $s) {
+            $cle = self::PREFIXE_ABSENCE . $s->id;
+
+            if ($this->sessionEncorePresente($s, $relecture)) {
+                Cache::forget($cle);
+                continue;
+            }
+
+            $abs = Cache::get($cle);
+            if (!is_array($abs)) $abs = ['depuis' => $maintenant, 'n' => 0];
+
+            $abs['n'] = (int) $abs['n'] + 1;
+            Cache::put($cle, $abs, 120);
+
+            if ($abs['n'] < self::ABSENCE_SYNCS_MIN
+                || ($maintenant - (int) $abs['depuis']) < self::ABSENCE_SECONDES_MIN) {
+                continue;
+            }
+
+            $moment = Carbon::createFromTimestamp((int) $abs['depuis'], config('app.timezone'));
+
+            $vueEn = $s->derniere_sync_at;
+            if ($vueEn !== null && $vueEn->lt($moment)) {
+                $moment = $vueEn->copy();
+            }
+
+            $s->etat_wifi        = Session::WIFI_DECONNECTE;
+            $s->deconnecte_at    = $moment;
+            $s->derniere_sync_at = now();
+            $s->duree_consommee  = (int) floor($s->secondesConsommees() / 60);
+
+            if ($s->alarme_active && $s->alarme_fin_prevue) {
+                $restant = $s->alarme_fin_prevue->getTimestamp() - $moment->getTimestamp();
+                if ($restant > 0) {
+                    $s->alarme_secondes_restantes = $restant;
+                    $s->alarme_fin_prevue = null;
+                }
+            }
+
+            $s->save();
+            Cache::forget($cle);
+            $n++;
+        }
+
+        return $n;
+    }
+
+    private function relireEtatActuel(): ?array
+    {
+        usleep(self::RELECTURE_PAUSE_US);
+
+        try {
+            $actives = $this->mikroTik->listHotspotActive();
+        } catch (\Throwable $e) {
+            Log::warning('Sync Wi-Fi : relecture de confirmation impossible', ['error' => $e->getMessage()]);
+            return null;
+        }
+
+        try {
+            $reg = [];
+            foreach ($this->mikroTik->listWirelessRegistrationTable() as $r) {
+                $m = AppareilWifi::normaliserMac($r['mac-address'] ?? null);
+                if ($m) $reg[$m] = $r;
+            }
+        } catch (\Throwable $e) {
+            $reg = null;
+        }
+
+        return ['actives' => $actives, 'reg' => $reg];
+    }
+
+    private function sessionEncorePresente(Session $s, array $relecture): bool
+    {
+        $ancienneTable  = $this->regTable;
+        $this->regTable = $relecture['reg'];
+
+        try {
+            foreach ($relecture['actives'] as $a) {
+                $id = (string) ($a['.id'] ?? '');
+                if ($id === '') continue;
+
+                $mac      = AppareilWifi::normaliserMac($a['mac-address'] ?? null);
+                $username = (($a['user'] ?? '') !== '') ? $a['user'] : null;
+
+                if ($this->correspond($s, $id, $mac, $username) && $this->estPresent($a)) {
+                    return true;
+                }
+            }
+        } finally {
+            $this->regTable = $ancienneTable;
+        }
+
+        return false;
+    }
+
+    private function resoudreSsid(array $active): ?string
+    {
+        $mac = AppareilWifi::normaliserMac($active['mac-address'] ?? null);
+
+        if ($mac) {
+            $reg = ($this->regTable ?? [])[$mac] ?? [];
+            $iface = $reg['interface'] ?? null;
+
+            if ($iface) {
+                $wifi = $this->wirelessPourInterface($iface);
+                if (!empty($wifi['ssid'])) return mb_substr($wifi['ssid'], 0, 64);
+            }
+        }
+
+        $serveur = $active['server'] ?? null;
+        if ($serveur) {
+            $table = config('mikrotik.ssid_map', []);
+            if (isset($table[$serveur])) return mb_substr($table[$serveur], 0, 64);
+        }
+
+        $defaut = config('mikrotik.ssid_default');
+        return $defaut ? mb_substr($defaut, 0, 64) : null;
+    }
+
+    private function wirelessPourInterface(string $iface): array
+    {
+        if ($this->wireless === null) {
+            $this->wireless = [];
+            try {
+                foreach ($this->mikroTik->listWirelessInterfaces() as $w) {
+                    $name = $w['name'] ?? null;
+                    if ($name) $this->wireless[$name] = $w;
+                }
+            } catch (\Throwable $e) {}
+        }
+        return $this->wireless[$iface] ?? [];
+    }
+
+    private function resoudreAppareil(array $active): ?AppareilWifi
+    {
+        $mac = AppareilWifi::normaliserMac($active['mac-address'] ?? null);
+        if (!$mac) return null;
+
+        $bail = $this->bailPourMac($mac);
+
+        $appareil = AppareilWifi::trouverOuCreerParMac($mac, [
+            'adresse_ip' => $active['address'] ?? ($bail['address'] ?? null),
+            'host_name'  => $bail['host-name'] ?? null,
+        ]);
+
+        if (!$appareil->wasRecentlyCreated) {
+            $derniere = $appareil->derniere_connexion;
+            if (!$derniere || (now()->getTimestamp() - $derniere->getTimestamp()) > 60) {
+                $appareil->toucherDerniereConnexion();
+            }
+        }
+
+        return $appareil;
+    }
+
+    private function calculerVolumes(array $active): array
+    {
+        $bytesIn  = (int) ($active['bytes-in']  ?? 0);
+        $bytesOut = (int) ($active['bytes-out'] ?? 0);
+
+        return [
+            'volume_entree' => $bytesOut,
+            'volume_sortie' => $bytesIn,
+            'volume_total'  => $bytesIn + $bytesOut,
+        ];
+    }
+
+    private function bailPourMac(string $mac): array
+    {
+        if ($this->baux === null) {
+            $this->baux = [];
+            try {
+                foreach ($this->mikroTik->listDhcpLeases() as $bail) {
+                    $m = AppareilWifi::normaliserMac($bail['mac-address'] ?? null);
+                    if ($m) $this->baux[$m] = $bail;
+                }
+            } catch (\Throwable $e) {}
+        }
+        return $this->baux[$mac] ?? [];
+    }
+
+    private function parseUptime(string $uptime): int
+    {
+        $t = 0;
+        if (preg_match('/(\d+)w/', $uptime, $m)) $t += (int)$m[1] * 604800;
+        if (preg_match('/(\d+)d/', $uptime, $m)) $t += (int)$m[1] * 86400;
+        if (preg_match('/(\d+)h/', $uptime, $m)) $t += (int)$m[1] * 3600;
+        if (preg_match('/(\d+)m(?!s)/', $uptime, $m)) $t += (int)$m[1] * 60;
+        if (preg_match('/(\d+)s/', $uptime, $m)) $t += (int)$m[1];
+        return $t;
+    }
+}
+
+
+==========================================================================================
+BILAN : 16 inclus, 0 absents

@@ -20,6 +20,7 @@
     <script>
         window.cmFetch = function (url, opts = {}) {
             const token = document.querySelector('meta[name="csrf-token"]').content;
+            if ((opts.method || 'GET').toUpperCase() !== 'GET') window.__cmDernierPost = Date.now();
             return fetch(url, {
                 ...opts,
                 headers: { 'X-CSRF-TOKEN': token, 'Accept': 'application/json', ...(opts.headers || {}) },
@@ -78,6 +79,9 @@
     $cyber = \App\Models\CyberSetting::tous();
     $estAdmin = Auth::user()?->estAdmin() ?? false;
 
+    // AJOUTE CETTE LIGNE ICI :
+    $revisionActive = request()->routeIs('dashboard', 'postes.*', 'wifi.*', 'hotspot.*', 'sessions.*', 'historique.*', 'statistiques.*');
+
     $liens = [
         ['route' => 'dashboard',          'motif' => 'dashboard',        'label' => 'Tableau de Bord',    'icone' => 'home'],
         ['route' => 'postes.index',       'motif' => 'postes.*',         'label' => 'Postes',             'icone' => 'desktop'],
@@ -89,10 +93,18 @@
     ];
 
     if ($estAdmin) {
-        $liens[] = ['route' => 'parametres.index', 'motif' => ['parametres.*', 'enregistrement.*', 'portail.*'], 'label' => 'Paramètres', 'icone' => 'tag'];
-    } else {
-        $liens[] = ['route' => 'profile.edit', 'motif' => ['profile.*', 'parametres.profil'], 'label' => 'Mon Profil', 'icone' => 'pencil'];
+        // « parametres.profil » commence par « parametres. » : on l'exclut pour que seul « Mon Profil » s'allume sur cette page
+        $liens[] = [
+            'route'   => 'parametres.index',
+            'motif'   => ['parametres.*', 'enregistrement.*', 'portail.*'],
+            'exclure' => ['parametres.profil', 'profile.*'],
+            'label'   => 'Paramètres',
+            'icone'   => 'tag',
+        ];
     }
+
+    // « Mon Profil » pour TOUS les rôles (l'administrateur change aussi son mot de passe ici)
+    $liens[] = ['route' => 'profile.edit', 'motif' => ['profile.*', 'parametres.profil'], 'label' => 'Mon Profil', 'icone' => 'pencil'];
 
     $enParametres = $estAdmin && request()->routeIs('parametres.*', 'enregistrement.*', 'portail.*', 'incidents.*') && !request()->routeIs('parametres.profil', 'profile.*');
     
@@ -110,6 +122,7 @@
     {{-- Toasts Unifiés --}}
     <div x-data="{ items: [] }"
          @cm-toast.window="const id = Date.now(); items.push({ id, ok: $event.detail.ok ?? true, msg: $event.detail.message || $event.detail }); setTimeout(() => items = items.filter(i => i.id !== id), 4000)"
+         @toast.window="const id = Date.now(); items.push({ id, ok: true, msg: $event.detail.message || $event.detail }); setTimeout(() => items = items.filter(i => i.id !== id), 4000)"
          class="pointer-events-none fixed right-4 top-4 z-[999] space-y-2">
         <template x-for="i in items" :key="i.id">
             <div x-transition class="pointer-events-auto rounded-lg px-4 py-2.5 text-sm font-medium text-white shadow-lg" :class="i.ok ? 'bg-emerald-600' : 'bg-rose-600'" x-text="i.msg"></div>
@@ -138,7 +151,10 @@
 
             <nav class="sidebar-scroll flex-1 space-y-1 overflow-y-auto overflow-x-hidden p-2">
                 @foreach($liens as $lien)
-                    @php $actif = request()->routeIs(...(array) $lien['motif']); @endphp
+                    @php
+                        $actif = request()->routeIs(...(array) $lien['motif'])
+                            && !(isset($lien['exclure']) && request()->routeIs(...$lien['exclure']));
+                    @endphp
                     <a href="{{ route($lien['route']) }}" title="{{ $lien['label'] }}"
                        @class([
                            'flex items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] font-medium transition',
@@ -176,7 +192,10 @@
                 </div>
                 <nav class="sidebar-scroll flex-1 space-y-1 overflow-y-auto overflow-x-hidden p-2">
                     @foreach($liens as $lien)
-                        @php $actif = request()->routeIs(...(array) $lien['motif']); @endphp
+                        @php
+                            $actif = request()->routeIs(...(array) $lien['motif'])
+                                && !(isset($lien['exclure']) && request()->routeIs(...$lien['exclure']));
+                        @endphp
                         <a href="{{ route($lien['route']) }}"
                            @class(['flex items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] font-medium', 'bg-white text-indigo-900' => $actif, 'text-indigo-200 hover:bg-white/10' => !$actif])>
                             <x-icone :nom="$lien['icone']" class="h-5 w-5 shrink-0" /> {{ $lien['label'] }}
@@ -251,5 +270,46 @@
         </div>
 
     </div>
+    <script>
+        window.cmRevisionActive = @json($revisionActive);
+        window.cmRevisionUrl = @json(route('revision'));
+    </script>
+    <script>
+    (function () {
+        if (!window.cmRevisionActive) return;
+        var derniere = null, bandeau = null;
+
+        function montrer() {
+            if (bandeau) return;
+            bandeau = document.createElement('div');
+            bandeau.className = 'fixed bottom-4 left-1/2 z-[999] flex -translate-x-1/2 items-center gap-3 rounded-xl bg-slate-900 px-4 py-2.5 text-sm text-white shadow-lg';
+            bandeau.innerHTML = '<span>Des modifications ont été faites depuis un autre poste.</span>';
+            var b = document.createElement('button');
+            b.textContent = 'Actualiser';
+            b.className = 'rounded-lg bg-violet-600 px-3 py-1 font-semibold hover:bg-violet-500';
+            b.onclick = function () { location.reload(); };
+            bandeau.appendChild(b);
+            document.body.appendChild(bandeau);
+        }
+
+        async function tester() {
+            if (document.hidden) return;
+            try {
+                var r = await fetch(window.cmRevisionUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+                if (!r.ok) return;
+                var d = await r.json();
+                if (derniere !== null && d.rev !== derniere) {
+                    window.dispatchEvent(new CustomEvent('cm-revision'));
+                    // Page qui se rafraîchit seule : rien à afficher. Sinon : bandeau (sauf après une action de CET écran).
+                    if (!window.cmRevisionGere && Date.now() - (window.__cmDernierPost || 0) > 5000) montrer();
+                }
+                derniere = d.rev;
+            } catch (e) {}
+        }
+
+        setInterval(tester, 3000);
+        document.addEventListener('visibilitychange', function () { if (!document.hidden) tester(); });
+    })();
+    </script>
 </body>
 </html>

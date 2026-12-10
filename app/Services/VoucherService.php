@@ -11,6 +11,9 @@ use InvalidArgumentException;
 
 class VoucherService
 {
+    private const CHIFFRES = '0123456789';
+    private const TENTATIVES_MAX = 2000;
+
     public function __construct(
         private MikroTikService $mikroTik,
     ) {
@@ -56,11 +59,19 @@ class VoucherService
             ]);
 
             for ($i = 0; $i < $quantite; $i++) {
+                $tentatives = 0;
                 do {
+                    if (++$tentatives > self::TENTATIVES_MAX) {
+                        throw new InvalidArgumentException(
+                            'Espace de combinaisons insuffisant : augmentez la longueur ou changez le jeu de caractères.'
+                        );
+                    }
                     $username = $prefixe . $this->genererChaine($longueur, $jeu);
                 } while (Voucher::where('username', $username)->exists());
 
-                $password = $mode === 'identique' ? $username : $this->genererChaine($longueur, $jeu);
+                $password = $mode === 'identique'
+                    ? $username
+                    : $this->genererMotDePasseChiffres($longueur, $username);
 
                 Voucher::create([
                     'lot_voucher_id'      => $lot->id,
@@ -86,8 +97,18 @@ class VoucherService
             return $lot->fresh();
         });
 
-        foreach (Voucher::where('lot_voucher_id', $lot->id)->get() as $voucher) {
-            $this->synchroniserVersMikroTik($voucher);
+        // Règle 4 : Synchronisation groupée en UNE seule session MikroTik ultra-rapide
+        $vouchers = Voucher::where('lot_voucher_id', $lot->id)->get();
+        if ($this->mikroTik->estConfigure()) {
+            try {
+                $this->mikroTik->enSession(function () use ($vouchers) {
+                    foreach ($vouchers as $voucher) {
+                        $this->synchroniserVersMikroTik($voucher);
+                    }
+                });
+            } catch (\Throwable $e) {
+                Log::warning('Synchronisation groupée du lot échouée : ' . $e->getMessage());
+            }
         }
 
         return $lot;
@@ -112,6 +133,15 @@ class VoucherService
             $chaine .= $car[random_int(0, strlen($car) - 1)];
         }
         return $chaine;
+    }
+
+    private function genererMotDePasseChiffres(int $longueur, string $username): string
+    {
+        do {
+            $mdp = $this->genererChaine($longueur, self::CHIFFRES);
+        } while ($mdp === $username);
+
+        return $mdp;
     }
 
     // -----------------------------------------------------------------
@@ -218,11 +248,23 @@ class VoucherService
             $query->limit($limite);
         }
 
+        $vouchers = $query->get();
+        if ($vouchers->isEmpty()) {
+            return ['ok' => 0, 'ko' => 0, 'restants' => 0];
+        }
+
         $ok = 0;
         $ko = 0;
 
-        foreach ($query->get() as $voucher) {
-            $this->synchroniserVersMikroTik($voucher) ? $ok++ : $ko++;
+        // Synchronisation en UNE SEULE session pour les vouchers en attente
+        try {
+            $this->mikroTik->enSession(function () use ($vouchers, &$ok, &$ko) {
+                foreach ($vouchers as $voucher) {
+                    $this->synchroniserVersMikroTik($voucher) ? $ok++ : $ko++;
+                }
+            });
+        } catch (\Throwable $e) {
+            Log::warning('Échec de la session de synchronisation des vouchers : ' . $e->getMessage());
         }
 
         $restants = Voucher::whereNull('mikrotik_synced_at')->count();
@@ -273,21 +315,38 @@ class VoucherService
         $ids = array_values(array_unique(array_map('intval', $ids)));
         $resultat = ['supprimes' => 0, 'proteges_ignores' => 0, 'echecs' => 0];
 
-        foreach (Voucher::whereIn('id', $ids)->get() as $voucher) {
-            if ($voucher->protege && !$inclureProteges) {
-                $resultat['proteges_ignores']++;
-                continue;
-            }
+        $vouchers = Voucher::whereIn('id', $ids)->get();
 
-            try {
-                $this->supprimer($voucher);
-                $resultat['supprimes']++;
-            } catch (\Throwable $e) {
-                Log::warning('Suppression en masse échouée', [
-                    'voucher_id' => $voucher->id,
-                    'error'      => $e->getMessage(),
-                ]);
-                $resultat['echecs']++;
+        try {
+            $this->mikroTik->enSession(function () use ($vouchers, $inclureProteges, &$resultat) {
+                foreach ($vouchers as $voucher) {
+                    if ($voucher->protege && !$inclureProteges) {
+                        $resultat['proteges_ignores']++;
+                        continue;
+                    }
+
+                    try {
+                        $this->supprimer($voucher);
+                        $resultat['supprimes']++;
+                    } catch (\Throwable $e) {
+                        Log::warning('Suppression en masse échouée', [
+                            'voucher_id' => $voucher->id,
+                            'error'      => $e->getMessage(),
+                        ]);
+                        $resultat['echecs']++;
+                    }
+                }
+            });
+        } catch (\Throwable) {
+            // Repli individuel si la session globale échoue
+            foreach ($vouchers as $voucher) {
+                if ($voucher->protege && !$inclureProteges) continue;
+                try {
+                    $this->supprimer($voucher);
+                    $resultat['supprimes']++;
+                } catch (\Throwable) {
+                    $resultat['echecs']++;
+                }
             }
         }
 

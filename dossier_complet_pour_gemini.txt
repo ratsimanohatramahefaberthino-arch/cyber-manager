@@ -1,0 +1,2369 @@
+==========================================================================================
+DOSSIER COMPLET POUR GOOGLE AI STUDIO (GEMINI)
+Analyse des problèmes P1 (Démarrage), P2 (Lenteur), P4 (405) et P5 (ZIP)
+==========================================================================================
+Date : 10/12/2026 19:06:55
+
+Ce document contient tous les fichiers réclamés par Gemini pour
+certifier à 100 % la cause racine de TOUS les problèmes.
+
+
+##########################################################################################
+# 1. APPLICATION WEB LARAVEL
+##########################################################################################
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/CarnetServeur.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services;
+
+use App\Models\CyberSetting;
+use App\Services\Moteur\EtatMoteur;
+
+/**
+ * Carnet d'adresses du serveur : source UNIQUE de ce que le serveur annonce aux postes, aux téléphones
+ * et au routeur (adresses de toutes ses cartes, port HTTP réel, port de découverte, ports possibles).
+ * Rien n'est écrit en dur : tout vient de la machine, de ports.json (moteur) ou des réglages du gérant.
+ */
+final class CarnetServeur
+{
+    /**
+     * Port HTTP réel du serveur : celui de la requête en cours (fiable derrière Caddy),
+     * sinon celui choisi par « serveur:preparer » (ports.json), sinon celui d'APP_URL.
+     */
+    public static function portHttp(?int $portRequete = null): int
+    {
+        if ($portRequete !== null && $portRequete > 0) {
+            return $portRequete;
+        }
+
+        try {
+            $etat = (new EtatMoteur())->lire();
+            if (is_array($etat) && (int) ($etat['http_port'] ?? 0) > 0) {
+                return (int) $etat['http_port'];
+            }
+        } catch (\Throwable) {
+        }
+
+        $portApp = parse_url((string) config('app.url'), PHP_URL_PORT);
+
+        return $portApp ? (int) $portApp : 80;
+    }
+
+    /** Port UDP de découverte configuré par le gérant (réglages de résilience), ou null. */
+    public static function portUdp(): ?int
+    {
+        try {
+            $valeur = (int) CyberSetting::query()->where('cle', 'resilience.port_decouverte_udp')->value('valeur');
+
+            return $valeur >= 1024 && $valeur <= 65535 ? $valeur : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Ports HTTP sur lesquels le serveur peut se trouver (courant, préféré, repli) : sert aux balayages des postes.
+     *
+     * @return int[]
+     */
+    public static function ports(int $courant): array
+    {
+        $ports = [$courant];
+
+        try {
+            $ports[] = ParametresMoteur::portHttpPrefere();
+            foreach (ParametresMoteur::portsHttpRepli() as $p) {
+                $ports[] = $p;
+            }
+        } catch (\Throwable) {
+        }
+
+        $ports = array_values(array_unique(array_filter(array_map('intval', $ports), fn (int $p) => $p >= 1 && $p <= 65535)));
+
+        return array_slice($ports, 0, 8);
+    }
+
+    /** @return string[] adresses IP, celle donnée en premier en tête */
+    public static function adresses(?string $enPremier = null): array
+    {
+        return ReseauService::ordonnees($enPremier);
+    }
+
+    /** @return string[] URL de base de chaque adresse */
+    public static function urls(int $port, ?string $enPremier = null): array
+    {
+        return ReseauService::urlsServeur($port, $enPremier);
+    }
+
+    /**
+     * @return array{port:int, adresses:string[], udp_port:?int, ports_balayage:int[]}
+     */
+    public static function instantane(?int $portRequete = null): array
+    {
+        $port = self::portHttp($portRequete);
+
+        return [
+            'port'           => $port,
+            'adresses'       => self::urls($port),
+            'udp_port'       => self::portUdp(),
+            'ports_balayage' => self::ports($port),
+        ];
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : resources/views/portail/login.blade.php
+------------------------------------------------------------------------------------------
+@php
+    $c = $config;
+    $fond = $c['fond_type'] === 'gradient'
+        ? 'radial-gradient(120% 90% at 50% 0, ' . $c['fond_couleur_2'] . ' 0, transparent 70%), ' . $c['fond_couleur_1']
+        : $c['fond_couleur_1'];
+@endphp
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="{{ $c['fond_couleur_1'] }}">
+<title>Connexion Wi-Fi</title>
+{{-- CSS inline : aucune requête externe, car avant connexion le client n'a pas Internet (seul le walled garden répond). --}}
+<style>
+:root{--f1:{{ $c['fond_couleur_1'] }};--carte:{{ $c['carte_couleur'] }};--carte-txt:{{ $c['carte_texte'] }};--accent:{{ $c['accent_couleur'] }};--bouton:{{ $c['bouton_fond'] }};--bouton-txt:{{ $c['bouton_texte'] }};--titre:{{ $c['titre_couleur'] }};--msg:{{ $c['message_couleur'] }};--rayon:{{ (int) $c['bouton_rayon'] }}px;--titre-t:{{ (int) $c['titre_taille'] }}px;--err:#b3261e}
+*{box-sizing:border-box;margin:0}
+body{font-family:{{ $c['police'] }};background:{{ $fond }};background-color:var(--f1);color:var(--carte-txt);min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;-webkit-text-size-adjust:100%}
+.page{flex:1;display:flex;flex-direction:column}
+.hero{padding:max(2rem,env(safe-area-inset-top)) 1.5rem 5rem;text-align:center}
+.logo{width:76px;height:76px;margin:0 auto 1rem;border-radius:22px;background:#fff;display:grid;place-items:center;padding:10px;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.logo img{max-width:100%;max-height:100%;object-fit:contain}
+.logo svg{width:38px;height:38px;color:#334155}
+h1{font-size:var(--titre-t);line-height:1.2;font-weight:700;letter-spacing:-.01em;color:var(--titre)}
+.hero p{margin:.55rem auto 0;max-width:32ch;color:var(--msg);font-size:.95rem;line-height:1.45}
+main{flex:1;background:var(--carte);color:var(--carte-txt);border-radius:28px 28px 0 0;margin-top:-3rem;padding:1.6rem 1.25rem calc(1.5rem + env(safe-area-inset-bottom))}
+.wrap{max-width:380px;margin:0 auto}
+.annonce{margin-bottom:1.1rem;padding:.7rem .9rem;border-radius:14px;text-align:center;font-size:.85rem;font-weight:700;line-height:1.35}
+.erreur{display:flex;gap:.6rem;align-items:flex-start;background:#fdecea;color:var(--err);border:1px solid #f5c6c2;border-radius:14px;padding:.8rem .9rem;font-size:.9rem;line-height:1.35;margin-bottom:1.1rem}
+.erreur svg{flex:none;width:20px;height:20px;margin-top:1px}
+label{display:block;font-size:.85rem;font-weight:600;opacity:.65;margin:0 0 .35rem .15rem}
+.champ{position:relative;margin-bottom:1rem}
+input{width:100%;height:54px;border:1.5px solid #cfdcdc;border-radius:14px;background:#fff;padding:0 1rem;font:inherit;font-size:16px;color:#10262b;outline:0;transition:border-color .15s,box-shadow .15s}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+#mdp{padding-right:3.2rem}
+.oeil{position:absolute;right:.35rem;bottom:.35rem;width:44px;height:44px;border:0;background:none;color:#5d7377;border-radius:12px;display:grid;place-items:center;cursor:pointer}
+.oeil:focus-visible,.btn:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.oeil svg{width:22px;height:22px}
+.btn{width:100%;height:56px;margin-top:.4rem;border:0;border-radius:var(--rayon);background:var(--bouton);color:var(--bouton-txt);font:inherit;font-size:1.05rem;font-weight:700;display:flex;align-items:center;justify-content:center;gap:.6rem;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.2);transition:transform .1s,filter .15s}
+.btn:active{transform:scale(.98)}
+.btn[disabled]{filter:saturate(.7) brightness(.95);cursor:wait}
+.spin{display:none;width:20px;height:20px;border:3px solid rgba(127,127,127,.35);border-top-color:currentColor;border-radius:50%;animation:t .7s linear infinite}
+.btn[disabled] .spin{display:block}
+@keyframes t{to{transform:rotate(360deg)}}
+.aide{margin-top:1.4rem;text-align:center;font-size:.88rem;opacity:.8;line-height:1.5}
+.tarif{display:inline-block;margin-top:.5rem;background:rgba(0,0,0,.08);border-radius:999px;padding:.35rem .85rem;font-size:.82rem;font-weight:600}
+@media (prefers-reduced-motion:reduce){*{animation-duration:2s!important;transition:none!important}}
+@media (min-width:640px){body{justify-content:center;align-items:center;padding:2rem}.page{flex:none;width:100%;max-width:440px}main{flex:none;border-radius:28px}}
+</style>
+</head>
+<body>
+<div class="page">
+<header class="hero">
+    <div class="logo">
+        @if($logo)
+            <img src="{{ $logo }}" alt="">
+        @else
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 8.8a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>
+        @endif
+    </div>
+    <h1>{{ $c['titre'] }}</h1>
+    <p>{{ $c['message'] }}</p>
+</header>
+
+<main>
+<div class="wrap">
+    @if($c['annonce_active'] === '1' && $c['annonce_texte'] !== '')
+        <div class="annonce" style="background:{{ $c['annonce_fond'] }};color:{{ $c['annonce_texte_color'] }}">{{ $c['annonce_texte'] }}</div>
+    @endif
+
+    @if(!empty($erreur))
+        <div class="erreur" role="alert">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16h.01"/></svg>
+            <span>{{ $erreur }}</span>
+        </div>
+    @endif
+
+    <form id="f" action="{{ $login_url }}" method="POST" autocomplete="on">
+        <input type="hidden" name="dst" value="{{ $dst }}">
+        <input type="hidden" name="popup" value="true">
+
+        <div class="champ">
+            <label for="u">Identifiant</label>
+            <input id="u" type="text" name="username" required autofocus autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" placeholder="Ex : cm-4821">
+        </div>
+
+        <div class="champ">
+            <label for="mdp">Mot de passe</label>
+            <input id="mdp" type="password" name="password" required autocomplete="current-password" autocapitalize="off" placeholder="Votre mot de passe">
+            <button type="button" class="oeil" id="oeil" aria-label="Afficher le mot de passe">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+        </div>
+
+        <button class="btn" id="go" type="submit">
+            <span class="spin" aria-hidden="true"></span>
+            <span id="lbl">Se connecter</span>
+        </button>
+    </form>
+
+    <p class="aide">
+        {{ $c['footer_texte'] }}
+        @if(!empty($tarif_minute))
+            @if($c['footer_texte'] !== '')<br>@endif
+            <span class="tarif">{{ $tarif_minute }} Ar/min · minimum {{ $tarif_minimum }} Ar</span>
+        @endif
+    </p>
+</div>
+</main>
+</div>
+
+<script>
+(function(){
+    var f=document.getElementById('f'),b=document.getElementById('go'),l=document.getElementById('lbl'),
+        m=document.getElementById('mdp'),o=document.getElementById('oeil');
+    o.addEventListener('click',function(){
+        var v=m.type==='password';
+        m.type=v?'text':'password';
+        o.setAttribute('aria-label',v?'Masquer le mot de passe':'Afficher le mot de passe');
+    });
+    f.addEventListener('submit',function(){
+        b.disabled=true;l.textContent='Connexion…';
+        // Filet de sécurité : si le routeur ne répond pas, on réactive le bouton.
+        setTimeout(function(){b.disabled=false;l.textContent='Se connecter';},15000);
+    });
+    // Retour arrière / cache de page (bfcache) : on remet le bouton à neuf.
+    window.addEventListener('pageshow',function(){b.disabled=false;l.textContent='Se connecter';});
+})();
+</script>
+</body>
+</html>
+
+------------------------------------------------------------------------------------------
+FICHIER : resources/views/portail/dashboard.blade.php
+------------------------------------------------------------------------------------------
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="{{ $config['fond_couleur_1'] ?? '#0b1f24' }}">
+<title>Mon espace Wi-Fi</title>
+<style>
+:root{
+    --bg-1: {{ $config['fond_couleur_1'] ?? '#0b1f24' }};
+    --bg-2: {{ $config['fond_couleur_2'] ?? '#1b5c63' }};
+    --onde: {{ $config['accent_couleur'] ?? '#3dd6d0' }};
+    --ambre: {{ $config['bouton_fond'] ?? '#ffb020' }};
+    --txt: #ffffff;
+    --sub: #94a3b8;
+    --card-bg: rgba(255, 255, 255, 0.07);
+    --card-border: rgba(255, 255, 255, 0.12);
+    --font-family: {{ $config['police'] ?? 'system-ui, sans-serif' }};
+}
+*{box-sizing:border-box;margin:0}
+body{
+    font-family: var(--font-family);
+    color: var(--txt);
+    min-height: 100vh;
+    min-height: 100dvh;
+    background: radial-gradient(100% 60% at 50% 0, var(--bg-2) 0, transparent 75%), var(--bg-1);
+    padding: 1.5rem 1rem;
+}
+.wrap{max-width:440px;margin:0 auto;display:grid;gap:.9rem}
+.top{display:flex;align-items:center;gap:.8rem}
+.top img{width:44px;height:44px;border-radius:12px;background:#fff;object-fit:contain;padding:4px;box-shadow:0 4px 12px rgba(0,0,0,.25)}
+.top b{font-size:1.1rem;font-weight:700;flex:1}
+.pill{display:inline-flex;align-items:center;gap:.45rem;font-size:.8rem;font-weight:600;padding:.4rem .85rem;border-radius:999px;transition:all .2s ease}
+.pill.on{background:rgba(61,214,208,.15);color:var(--onde);border:1px solid rgba(61,214,208,.4)}
+.pill.pause{background:rgba(255,176,32,.15);color:var(--ambre);border:1px solid rgba(255,176,32,.4)}
+.pill.off{background:rgba(255,255,255,.08);color:var(--sub);border:1px solid rgba(255,255,255,.15)}
+.pill i{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+
+.card{background:var(--card-bg);border:1px solid var(--card-border);border-radius:24px;padding:1.3rem;backdrop-filter:blur(8px)}
+.lbl{font-size:.85rem;color:var(--sub);font-weight:500}
+.temps{font-size:clamp(2.8rem,14vw,3.6rem);font-weight:750;font-variant-numeric:tabular-nums;line-height:1.1;margin-top:.25rem;font-family:monospace}
+.montant{font-size:clamp(2rem,10vw,2.5rem);font-weight:800;color:var(--ambre);font-variant-numeric:tabular-nums;line-height:1.1}
+.note{font-size:.78rem;color:var(--sub);margin-top:.35rem}
+.row{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.45rem;font-size:.88rem}
+.bar{height:8px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:99px;transition:width .6s ease}
+.down{color:var(--onde)}.down+.bar i{background:var(--onde)}
+.up{color:#a78bfa}.up+.bar i{background:#a78bfa}
+.total{display:flex;justify-content:space-between;margin-top:1.1rem;padding-top:.85rem;border-top:1px solid rgba(255,255,255,.1);font-size:.85rem;color:var(--sub)}
+
+.warn{background:rgba(255,176,32,.15);border:1px solid rgba(255,176,32,.35);color:#ffd88a;border-radius:14px;padding:.75rem 1rem;font-size:.85rem;display:none;text-align:center}
+.fin{position:fixed;inset:0;display:none;place-items:center;background:rgba(11,31,36,.96);text-align:center;z-index:50;padding:1.5rem}
+.fin-box{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:24px;padding:2rem;max-width:360px;width:100%}
+</style>
+</head>
+<body>
+<div class="wrap">
+    <div class="top">
+        @if($logo)<img src="{{ $logo }}" alt="Logo">@endif
+        <b>{{ $config['titre'] ?? 'Mon espace Wi-Fi' }}</b>
+        <span class="pill off" id="pill"><i></i><span id="pilltxt">Connexion…</span></span>
+    </div>
+
+    <div class="warn" id="warn">Synchronisation temporairement ralentie…</div>
+
+    <section class="card">
+        <div class="lbl" id="lbl-temps">Temps de connexion</div>
+        <div class="temps" id="temps">00:00:00</div>
+    </section>
+
+    <section class="card">
+        <div class="lbl">Montant à payer</div>
+        <div class="montant" id="montant">-- Ar</div>
+        <div class="note" id="note">Calcul en temps réel.</div>
+    </section>
+
+    <section class="card">
+        <div class="row"><span class="lbl">Reçu (↓)</span><b class="down" id="vdown">0 o/s</b></div>
+        <div class="bar"><i id="bdown"></i></div>
+        <div class="row" style="margin-top:1rem"><span class="lbl">Envoyé (↑)</span><b class="up" id="vup">0 o/s</b></div>
+        <div class="bar"><i id="bup"></i></div>
+        <div class="total"><span>Volume total utilisé</span><b id="total">0 o</b></div>
+    </section>
+</div>
+
+<div class="fin" id="fin">
+    <div class="fin-box">
+        <h2 style="font-size:1.4rem;font-weight:700;margin-bottom:.5rem">Session terminée</h2>
+        <p style="color:var(--sub);margin-bottom:1.5rem;font-size:.92rem">Votre session est arrêtée. Veuillez régler votre solde au comptoir.</p>
+        <a href="/portail" style="display:inline-block;background:var(--ambre);color:#2b1c00;padding:.85rem 1.6rem;text-decoration:none;border-radius:14px;font-weight:750;">Se reconnecter</a>
+    </div>
+</div>
+
+<script>
+(function(){
+    var MAC = @json($mac);
+
+    var POLL_MS    = 2500;
+    var TIMEOUT_MS = 6000;
+    var SMOOTH     = 0.35;
+
+    var $ = function(id){ return document.getElementById(id); };
+    var p2 = function(n){ return n < 10 ? '0' + n : '' + n; };
+
+    var S = {
+        uptime: 0,
+        recuAt: 0,
+        running: false, // Vrai UNIQUEMENT si le chrono doit avancer
+        prevDown: 0,
+        prevUp: 0,
+        prevT: 0,
+        vDown: 0,
+        vUp: 0,
+        fails: 0,
+        busy: false
+    };
+
+    function fmtTemps(s){
+        s = Math.max(0, Math.floor(s));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var sec = s % 60;
+        return p2(h) + ':' + p2(m) + ':' + p2(sec);
+    }
+
+    function fmtOctets(b){
+        if (b < 1024) return Math.round(b) + ' o';
+        var u = ['Ko', 'Mo', 'Go'], i = -1;
+        do { b /= 1024; i++; } while (b >= 1024 && i < 2);
+        return b.toFixed(1) + ' ' + u[i];
+    }
+
+    function setStatut(type, texte){
+        var el = $('pill');
+        el.className = 'pill ' + type;
+        $('pilltxt').textContent = texte;
+    }
+
+    // Le chrono avance localement SEULEMENT si running === true
+    function tick(){
+        if (!S.running) return;
+        var diff = Math.floor((Date.now() - S.recuAt) / 1000);
+        $('temps').textContent = fmtTemps(S.uptime + diff);
+    }
+
+    function updateData(d){
+        S.fails = 0;
+        $('warn').style.display = 'none';
+
+        // 1. Session définitivement clôturée
+        if (d.terminee) {
+            S.running = false;
+            $('fin').style.display = 'grid';
+            setStatut('off', 'Terminée');
+            return;
+        }
+
+        // 2. Client déconnecté ou en pause -> LE CHRONO SE FIGE
+        if (!d.connected || d.en_pause) {
+            S.running = false;
+            S.uptime = d.uptime || S.uptime;
+            $('temps').textContent = fmtTemps(S.uptime);
+            $('lbl-temps').textContent = 'Temps (En pause / Déconnecté)';
+            setStatut('pause', 'En pause');
+            $('montant').textContent = (d.montant || 0).toLocaleString('fr-FR') + ' Ar';
+            $('vdown').textContent = '0 o/s';
+            $('vup').textContent = '0 o/s';
+            $('bdown').style.width = '0%';
+            $('bup').style.width = '0%';
+            return;
+        }
+
+        // 3. Client actif en ligne
+        $('lbl-temps').textContent = 'Temps de connexion';
+        setStatut('on', 'En ligne');
+
+        var now = Date.now();
+        if (S.prevT > 0 && d.bytes_down >= S.prevDown && d.bytes_up >= S.prevUp) {
+            var dt = (now - S.prevT) / 1000;
+            if (dt > 0.3) {
+                var instDown = (d.bytes_down - S.prevDown) / dt;
+                var instUp = (d.bytes_up - S.prevUp) / dt;
+                S.vDown = SMOOTH * S.vDown + (1 - SMOOTH) * instDown;
+                S.vUp = SMOOTH * S.vUp + (1 - SMOOTH) * instUp;
+            }
+        }
+
+        S.prevDown = d.bytes_down;
+        S.prevUp = d.bytes_up;
+        S.prevT = now;
+
+        S.uptime = d.uptime;
+        S.recuAt = now;
+        S.running = true;
+
+        $('temps').textContent = fmtTemps(S.uptime);
+        $('montant').textContent = d.montant.toLocaleString('fr-FR') + ' Ar';
+        $('note').textContent = d.minimum_applique
+            ? 'Minimum de ' + d.tarif_minimum + ' Ar, puis ' + d.tarif_minute + ' Ar/min.'
+            : 'Tarif calculé : ' + d.tarif_minute + ' Ar/min.';
+
+        $('vdown').textContent = fmtOctets(S.vDown) + '/s';
+        $('vup').textContent = fmtOctets(S.vUp) + '/s';
+        $('bdown').style.width = Math.min(100, Math.log10(1 + S.vDown) / 6.5 * 100) + '%';
+        $('bup').style.width = Math.min(100, Math.log10(1 + S.vUp) / 6.5 * 100) + '%';
+        $('total').textContent = fmtOctets(d.bytes_down + d.bytes_up);
+    }
+
+    function sync(){
+        if (S.busy) return;
+        S.busy = true;
+
+        var c = new AbortController();
+        var to = setTimeout(function(){ c.abort(); }, TIMEOUT_MS);
+        var url = '/api/portail/stats' + (MAC ? '?mac=' + encodeURIComponent(MAC) : '');
+
+        fetch(url, { signal: c.signal, cache: 'no-store' })
+            .then(function(res){
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+            })
+            .then(function(data){
+                clearTimeout(to);
+                updateData(data);
+            })
+            .catch(function(){
+                clearTimeout(to);
+                S.fails++;
+                // Ne fige pas abusivement sur une simple micro-coupure réseau
+                if (S.fails >= 3) {
+                    $('warn').style.display = 'block';
+                    setStatut('off', 'Reconnexion…');
+                }
+            })
+            .finally(function(){
+                S.busy = false;
+                setTimeout(sync, POLL_MS);
+            });
+    }
+
+    document.addEventListener('visibilitychange', function(){
+        if (!document.hidden) { S.fails = 0; sync(); }
+    });
+
+    setInterval(tick, 1000);
+    sync();
+})();
+</script>
+</body>
+</html>
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Http/Controllers/InstallationController.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\AgentVersion;
+use App\Models\CyberSetting;
+use App\Models\Poste;
+use App\Services\CarnetServeur;
+use App\Services\CodeInstallation;
+use App\Services\ReseauService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Carbon\Carbon;
+
+class InstallationController extends Controller
+{
+    /** Dossier PRIVÉ : storage/app/private/installateur/ */
+    private const DOSSIER = 'installateur';
+    public const EXE     = 'CyberManagerInstall.exe';
+    private const GARDIEN = 'gardien.zip';
+    private const WEBVIEW = 'webview2.exe';
+
+    private function chemin(string $f): string
+    {
+        return Storage::disk('local')->path(self::DOSSIER . '/' . $f);
+    }
+
+    /** Chemin tel qu'on le verrait dans l'Explorateur Windows. */
+    private function cheminAffiche(string $chemin): string
+    {
+        return str_replace('/', DIRECTORY_SEPARATOR, $chemin);
+    }
+
+    private function versionInstall(): ?AgentVersion
+    {
+        $this->inscrirePaquetDuManifeste();
+
+        return AgentVersion::generale() ?? AgentVersion::pilote() ?? AgentVersion::orderByDesc('id')->first();
+    }
+
+    /**
+     * Le paquet désigné par manifest.json (agent-packages) devient la version « générale » s'il est plus récent
+     * que celle publiée. Empreinte vérifiée. Les postes la reçoivent ensuite par la mise à jour automatique.
+     */
+    private function inscrirePaquetDuManifeste(): void
+    {
+        try {
+            $dossier   = Storage::disk('local')->path(AgentVersion::DOSSIER);
+            $manifeste = $dossier . DIRECTORY_SEPARATOR . 'manifest.json';
+            if (!is_file($manifeste)) return;
+
+            $m       = json_decode((string) @file_get_contents($manifeste), true) ?: [];
+            $version = (string) ($m['version'] ?? '');
+            $fichier = basename((string) ($m['fichier'] ?? ''));
+            $sha     = strtolower((string) ($m['sha256'] ?? ''));
+
+            if (!preg_match('/^[0-9A-Za-z._-]{1,32}$/', $version) || $fichier === '') return;
+            if (AgentVersion::where('version', $version)->exists()) return;   // déjà connue : aucun calcul d'empreinte
+
+            $chemin = $dossier . DIRECTORY_SEPARATOR . $fichier;
+            if (!is_file($chemin)) return;
+
+            $reel = strtolower((string) hash_file('sha256', $chemin));
+            if ($sha !== '' && $reel !== $sha) {
+                Log::warning("Paquet {$fichier} ignoré : l'empreinte ne correspond pas au manifeste.");
+                return;
+            }
+
+            $generale = AgentVersion::generale();
+            if ($generale && version_compare($generale->version, $version, '>=')) return;
+
+            \Illuminate\Support\Facades\DB::transaction(function () use ($version, $fichier, $reel, $chemin) {
+                AgentVersion::where('statut', 'general')->update(['statut' => 'archivee']);
+                AgentVersion::create([
+                    'version'             => $version,
+                    'fichier'             => $fichier,
+                    'sha256'              => $reel,
+                    'taille'              => (int) filesize($chemin),
+                    'notes'               => 'Inscrite automatiquement depuis le manifeste du serveur.',
+                    'statut'              => 'general',
+                    'publiee_generale_at' => now(),
+                ]);
+            });
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    /** « 84,2 Mo » / « 320 Ko », ou null si le fichier n'existe pas. */
+    private function taille(string $chemin): ?string
+    {
+        if ($chemin === '' || !is_file($chemin)) {
+            return null;
+        }
+        $o = filesize($chemin);
+        if ($o === false) {
+            return null;
+        }
+
+        return $o >= 1048576
+            ? number_format($o / 1048576, 1, ',', ' ') . ' Mo'
+            : number_format(max($o / 1024, 1), 0, ',', ' ') . ' Ko';
+    }
+
+    /** Code d'installation en clair, ou null s'il ne peut pas être lu. */
+    private function codeInstallation(): ?string
+    {
+        try {
+            return CodeInstallation::obtenir();
+        } catch (\Throwable $e) {
+            report($e);
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Page admin
+    // ------------------------------------------------------------------
+
+    public function index(Request $request)
+    {
+        $port = (int) $request->getPort();
+        $v    = $this->versionInstall();
+
+        $exeOk     = is_file($this->chemin(self::EXE));
+        $gardienOk = is_file($this->chemin(self::GARDIEN));
+        $ecranOk   = $v && $v->fichierExiste();
+        $webviewOk = is_file($this->chemin(self::WEBVIEW));
+        $zipOk     = class_exists(\ZipArchive::class);
+
+        $absent = 'Absent du serveur. Copiez le fichier exactement à l\'endroit indiqué ci-dessous (ou demandez à votre technicien).';
+
+        // Statistiques postes
+        $totalPostes = Poste::count();
+        $postesCetteSemaine = Poste::where('created_at', '>=', Carbon::now()->startOfWeek())->count();
+
+        $fichiers = [
+            [
+                'cle'            => 'installateur',
+                'titre'          => 'Installateur Cyber Manager',
+                'description'    => 'Le programme à lancer sur chaque nouveau poste. Il récupère et configure tout le reste tout seul.',
+                'usage'          => 'Télécharge un dossier .zip contenant l\'installateur et l\'adresse de ce serveur, prêt à copier sur une clé USB.',
+                'icone'          => 'download',
+                'present'        => $exeOk,
+                'facultatif'     => false,
+                'telechargeable' => $exeOk && $zipOk,
+                'url'            => route('parametres.installation.telecharger'),
+                'detail'         => $this->taille($this->chemin(self::EXE)),
+                'manquant'       => $absent,
+                'chemin'         => $this->cheminAffiche($this->chemin(self::EXE)),
+            ],
+            [
+                'cle'            => 'gardien',
+                'titre'          => 'Gardien du poste',
+                'description'    => 'Garde le poste verrouillé et empêche les clients de modifier Windows. Installé automatiquement.',
+                'usage'          => 'Télécharge gardien.zip tel quel : utile pour réparer un poste à la main.',
+                'icone'          => 'lock',
+                'present'        => $gardienOk,
+                'facultatif'     => false,
+                'telechargeable' => $gardienOk,
+                'url'            => route('parametres.installation.fichier', 'gardien'),
+                'detail'         => $this->taille($this->chemin(self::GARDIEN)),
+                'manquant'       => $absent,
+                'chemin'         => $this->cheminAffiche($this->chemin(self::GARDIEN)),
+            ],
+            [
+                'cle'            => 'ecran',
+                'titre'          => 'Écran de verrouillage',
+                'description'    => 'L\'écran plein écran montré aux clients, avec vos couleurs et vos tarifs. Installé automatiquement.',
+                'usage'          => 'Télécharge le paquet .zip de la version de l\'écran actuellement proposée aux nouveaux postes.',
+                'icone'          => 'desktop',
+                'present'        => $ecranOk,
+                'facultatif'     => false,
+                'telechargeable' => $ecranOk,
+                'url'            => route('parametres.installation.fichier', 'ecran'),
+                'detail'         => collect([
+                    $v ? 'Version ' . $v->version : null,
+                    $ecranOk ? $this->taille($v->chemin()) : null,
+                ])->filter()->implode(' · ') ?: null,
+                'manquant'       => 'Aucune version publiée. Envoyez-en une depuis l\'onglet Versions (aucun chemin à connaître).',
+                'chemin'         => null,
+                'lien'           => route('parametres.versions.index'),
+                'lien_texte'     => 'Ouvrir l\'onglet Versions',
+            ],
+            [
+                'cle'            => 'webview2',
+                'titre'          => 'WebView2 (hors ligne)',
+                'description'    => 'Sert uniquement aux postes sans connexion Internet. Vous pouvez l\'ignorer si vos postes sont connectés.',
+                'usage'          => 'Télécharge webview2.exe : à lancer à la main sur un poste qui n\'a pas Internet.',
+                'icone'          => 'archive',
+                'present'        => $webviewOk,
+                'facultatif'     => true,
+                'telechargeable' => $webviewOk,
+                'url'            => route('parametres.installation.fichier', 'webview2'),
+                'detail'         => $this->taille($this->chemin(self::WEBVIEW)),
+                'manquant'       => 'Non fourni : sans importance si les postes ont Internet. Sinon, copiez-le à l\'endroit indiqué ci-dessous.',
+                'chemin'         => $this->cheminAffiche($this->chemin(self::WEBVIEW)),
+            ],
+        ];
+
+        return view('parametres.installation', [
+            'url'             => ReseauService::urlServeur($port),
+            'ips'             => ReseauService::toutes(),
+            'port'            => $port,
+            'localhost'       => in_array($request->getHost(), ['localhost', '127.0.0.1', '::1'], true),
+            'fichiers'        => $fichiers,
+            'nbManquants'     => collect($fichiers)->filter(fn ($f) => !$f['present'] && !$f['facultatif'])->count(),
+            'zipOk'           => $zipOk,
+            'peutTelecharger' => $exeOk && $zipOk,
+            'nomExe'          => self::EXE,
+            'code'            => $this->codeInstallation(),
+            'totalPostes'     => $totalPostes,
+            'postesCetteSemaine' => $postesCetteSemaine,
+            'assistant'       => [
+                'maxId'        => (int) Poste::max('id'),
+                'urlPostes'    => route('parametres.installation.postes'),
+                'urlRenommer'  => route('parametres.installation.renommer', ['poste' => '__ID__']),
+            ],
+        ]);
+    }
+
+    public function telecharger(Request $request)
+    {
+        $exe = $this->chemin(self::EXE);
+        if (!is_file($exe)) {
+            return back()->withErrors(['global' => 'L\'installateur est absent du serveur. Copiez ' . self::EXE . ' ici : ' . $this->cheminAffiche($exe)]);
+        }
+        if (!class_exists(\ZipArchive::class)) {
+            return back()->withErrors(['global' => 'L\'extension PHP « zip » est absente : activez extension=zip dans php.ini, puis redémarrez Apache.']);
+        }
+
+        $tmp = tempnam(sys_get_temp_dir(), 'cmi');
+        $zip = new \ZipArchive();
+
+        if ($zip->open($tmp, \ZipArchive::OVERWRITE) !== true) {
+            @unlink($tmp);
+            return back()->withErrors(['global' => 'Impossible de préparer le fichier à télécharger.']);
+        }
+
+        $port   = (int) $request->getPort();
+        $carnet = CarnetServeur::instantane($port > 0 ? $port : null);
+
+        $zip->addFile($exe, self::EXE);
+        // « server_url » : l'adresse proposée en premier ; « adresses » : TOUTES les adresses du serveur
+        // (le poste les essaie toutes, il n'est plus lié à une seule carte réseau).
+        $zip->addFromString('serveur.json', json_encode([
+            'server_url' => ReseauService::urlServeur($port),
+            'adresses'   => $carnet['adresses'],
+            'udp_port'   => $carnet['udp_port'],
+            'ports'      => $carnet['ports_balayage'],
+            'nom_cyber'  => CyberSetting::tous()['nom_cyber'] ?? 'Cyber Manager',
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $zip->addFromString('LISEZMOI.txt',
+            "1. Extrayez ce dossier (clic droit > Extraire tout) puis copiez-le sur le poste.\r\n"
+            . "2. Gardez les deux fichiers ensemble dans le meme dossier.\r\n"
+            . "3. Clic droit sur " . self::EXE . " > Executer en tant qu'administrateur.\r\n"
+            . "4. Saisissez le code d'installation (page Parametres > Installation) puis cliquez sur Installer.\r\n");
+
+        if (!$zip->close()) {
+            @unlink($tmp);
+            return back()->withErrors(['global' => 'Impossible de finaliser le fichier à télécharger.']);
+        }
+
+        return response()->download($tmp, 'CyberManagerInstallateur.zip')->deleteFileAfterSend(true);
+    }
+
+    /** Téléchargement direct (admin) du gardien, de l'écran ou de WebView2. */
+    public function fichier(string $cle)
+    {
+        if ($cle === 'ecran') {
+            $v = $this->versionInstall();
+            if (!$v || !$v->fichierExiste()) {
+                return back()->withErrors(['global' => 'Aucune version de l\'écran n\'est publiée. Envoyez-en une depuis l\'onglet Versions.']);
+            }
+
+            return response()->download($v->chemin(), $v->fichier);
+        }
+
+        [$chemin, $nom] = match ($cle) {
+            'gardien'  => [$this->chemin(self::GARDIEN), 'gardien.zip'],
+            'webview2' => [$this->chemin(self::WEBVIEW), 'webview2.exe'],
+            default    => abort(404),
+        };
+
+        if (!is_file($chemin)) {
+            return back()->withErrors(['global' => "« {$nom} » est absent du serveur. Copiez-le exactement ici : " . $this->cheminAffiche($chemin)]);
+        }
+
+        return response()->download($chemin, $nom);
+    }
+
+    /** Interrogé par l'assistant (étape « Attendre l'enregistrement »). */
+    public function postes(): JsonResponse
+    {
+        $liste = Poste::orderByDesc('id')->limit(10)->get()->map(fn (Poste $p) => [
+            'id'       => $p->id,
+            'nom'      => $p->nom_poste,
+            'ip'       => $p->adresse_ip,
+            'en_ligne' => $p->estEnLigne(),
+        ])->values();
+
+        return response()->json(['max_id' => (int) Poste::max('id'), 'postes' => $liste]);
+    }
+
+    /** Renommage depuis l'assistant (réponse JSON, la page ne se recharge pas). */
+    public function renommer(Request $request, Poste $poste): JsonResponse
+    {
+        $nom = Poste::nettoyerNom((string) $request->input('nom'));
+
+        if ($nom === '') {
+            return response()->json(['ok' => false, 'message' => 'Le nom est obligatoire.'], 422);
+        }
+        if (Poste::nomExiste($nom, $poste->id)) {
+            return response()->json(['ok' => false, 'message' => "Le nom « {$nom} » est déjà pris par un autre poste."], 422);
+        }
+
+        $poste->update(['nom_poste' => $nom]);
+
+        return response()->json(['ok' => true, 'nom' => $nom]);
+    }
+
+    // ------------------------------------------------------------------
+    // Endpoints appelés par l'installateur
+    // ------------------------------------------------------------------
+
+    public function info(): JsonResponse
+    {
+        $v      = $this->versionInstall();
+        $port   = (int) request()->getPort();
+        $carnet = CarnetServeur::instantane($port > 0 ? $port : null);
+
+        return response()->json([
+            'cyber_manager' => true,
+            'nom_cyber'     => CyberSetting::tous()['nom_cyber'] ?? 'Cyber Manager',
+            'version_ecran' => $v && $v->fichierExiste() ? $v->version : null,
+            'sha256_ecran'  => $v && $v->fichierExiste() ? strtolower($v->sha256) : null,
+            'gardien'       => is_file($this->chemin(self::GARDIEN)),
+            'webview2'      => is_file($this->chemin(self::WEBVIEW)),
+            'adresses'      => $carnet['adresses'],
+            'udp_port'      => $carnet['udp_port'],
+        ]);
+    }
+
+    private function codeValide(Request $request): bool
+    {
+        $code = $request->header('X-Install-Code');
+        if (empty($code)) {
+            return false;
+        }
+
+        return CodeInstallation::verifier($code);
+    }
+
+    private function servir(Request $request, string $chemin, string $nom)
+    {
+        if (!$this->codeValide($request)) {
+            Log::warning('Installation : code invalide pour ' . $nom . ' (' . $request->ip() . ').');
+            return response()->json(['ok' => false, 'message' => 'Code d\'installation invalide.'], 403);
+        }
+        if (!is_file($chemin)) {
+            return response()->json(['ok' => false, 'message' => 'Fichier indisponible sur le serveur.'], 404);
+        }
+
+        return response()->download($chemin, $nom);
+    }
+
+    public function gardien(Request $request)
+    {
+        return $this->servir($request, $this->chemin(self::GARDIEN), 'gardien.zip');
+    }
+
+    public function ecran(Request $request)
+    {
+        $v = $this->versionInstall();
+
+        return $this->servir($request, $v ? $v->chemin() : '', $v ? $v->fichier : 'ecran.zip');
+    }
+
+    public function webview2(Request $request)
+    {
+        return $this->servir($request, $this->chemin(self::WEBVIEW), 'webview2.exe');
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Console/Commands/ServeurPreparer.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Console\Commands;
+
+use App\Services\Moteur\ChoixPorts;
+use App\Services\Moteur\EtatMoteur;
+use App\Services\Moteur\GenerateurCaddyfile;
+use App\Services\Moteur\Processus;
+use App\Services\ParametresMoteur;
+use App\Services\ParametresResilience;
+use App\Services\ReseauService;
+use Illuminate\Console\Command;
+use RuntimeException;
+
+/**
+ * Prépare le moteur d'exécution autonome (Caddy + pool php-cgi). À lancer MOTEUR ARRÊTÉ (le service Windows le fera).
+ *
+ *  1. contrôle le bundle (caddy.exe, php-cgi.exe) et lance de vrais tests dessus ;
+ *  2. choisit les ports par test réel (HTTP puis FastCGI) ;
+ *  3. génère le Caddyfile, le fait valider par Caddy, l'écrit de façon atomique ;
+ *  4. écrit ports.json (source de vérité du service Windows) EN DERNIER.
+ *
+ * En cas d'erreur, RIEN n'est écrit : le dernier état valide reste en place.
+ */
+class ServeurPreparer extends Command
+{
+    /** Extensions exigées de php-cgi (« openssl » : chiffrement de Laravel, APP_KEY). */
+    private const EXTENSIONS_REQUISES = ['pdo_sqlite', 'curl', 'mbstring', 'sockets', 'fileinfo', 'openssl'];
+
+    private const PHP_MINIMUM = '8.2.0';
+
+    /** Un worker php-cgi se termine proprement après ce nombre de requêtes (le service le relance) : évite les fuites mémoire. */
+    private const FCGI_MAX_REQUESTS = '500';
+    private const UPLOAD_MAX_FILESIZE = '12M';
+    private const POST_MAX_SIZE       = '14M';
+
+    protected $signature = 'serveur:preparer
+        {--json : Resultat au format JSON (pour le service Windows)}
+        {--simuler : Calcule et teste tout, sans rien ecrire}
+        {--http-port= : Impose le port HTTP (echoue s il est occupe)}
+        {--workers= : Impose le nombre de processus php-cgi (2 a 8)}';
+
+    protected $description = 'Prépare le moteur autonome : ports libres, Caddyfile validé, ports.json';
+
+    public function handle(EtatMoteur $etat, ChoixPorts $ports, GenerateurCaddyfile $generateur): int
+    {
+        $simuler = (bool) $this->option('simuler');
+
+        $bilan = [
+            'ok'                   => false,
+            'simulation'           => $simuler,
+            'erreurs'              => [],
+            'avertissements'       => [],
+            'tests'                => [],
+            'etat'                 => null,
+            'modifie'              => null,
+            'caddyfile_modifie'    => null,
+            'sauvegarde_caddyfile' => null,
+        ];
+
+        try {
+            $httpImpose    = $this->optionEntiere('http-port', 1, 65535);
+            $workersImpose = $this->optionEntiere('workers', ChoixPorts::WORKERS_MIN, ChoixPorts::WORKERS_MAX);
+        } catch (RuntimeException $e) {
+            $bilan['erreurs'][] = $e->getMessage();
+
+            return $this->terminer($bilan);
+        }
+
+        $caddy          = $etat->cheminCaddy();
+        $phpCgi         = $etat->cheminPhpCgi();
+        $racinePublique = realpath(public_path()) ?: public_path();
+
+        // 1. Bundle et tests réels des programmes
+        $caddyPresent = is_file($caddy);
+        $phpPresent   = is_file($phpCgi);
+
+        if (!$caddyPresent) {
+            $bilan['erreurs'][] = "caddy.exe introuvable : {$caddy}";
+        }
+        if (!$phpPresent) {
+            $bilan['erreurs'][] = "php-cgi.exe introuvable : {$phpCgi}";
+        }
+        if (!is_file($racinePublique . DIRECTORY_SEPARATOR . 'index.php')) {
+            $bilan['erreurs'][] = "public/index.php introuvable dans : {$racinePublique}";
+        }
+
+        if ($caddyPresent) {
+            $this->testerCaddy($caddy, $bilan);
+        }
+        if ($phpPresent) {
+            $this->testerPhpCgi($phpCgi, $bilan);
+            $this->verifierLimitesEnvoi($phpCgi, $bilan);
+        }
+
+        // 2. Cartes réseau (information : Caddy écoute sur toutes)
+        $interfaces = ReseauService::toutes();
+        if ($interfaces === []) {
+            $bilan['avertissements'][] = 'Aucune carte réseau détectée : le serveur écoutera quand même sur toutes les interfaces.';
+        }
+
+        // 3. Ports
+        $precedent = $etat->lire();
+
+        try {
+            $http = $ports->choisirHttp(
+                ParametresMoteur::portHttpPrefere(),
+                ParametresMoteur::portsHttpRepli(),
+                $precedent['http_port'] ?? null,
+                $httpImpose
+            );
+
+            $nombre = $workersImpose ?? $ports->nombreWorkers(ParametresMoteur::workersAuto(), ParametresMoteur::workersNombre());
+            $fastcgi = $ports->choisirFastcgi($nombre, [$http['port']], $precedent['fastcgi_ports'] ?? []);
+        } catch (\Throwable $e) {
+            $bilan['erreurs'][] = $e->getMessage();
+
+            return $this->terminer($bilan);
+        }
+
+        if ($http['origine'] === 'systeme') {
+            $bilan['avertissements'][] = "Aucun port habituel n'était libre : le système a choisi {$http['port']}. Les postes suivront grâce à la découverte automatique.";
+        } elseif ($http['origine'] === 'repli') {
+            $bilan['avertissements'][] = "Le port préféré est occupé : le port {$http['port']} sera utilisé. Les postes suivront grâce à la découverte automatique.";
+        }
+
+        // 4. Caddyfile : validation par Caddy lui-même
+        $contenu = null;
+        if ($caddyPresent) {
+            $contenu = $this->choisirCaddyfile($generateur, $caddy, $http['port'], $fastcgi, $racinePublique, $etat, $simuler, $bilan);
+        }
+
+        // 5. Écriture (Caddyfile d'abord, ports.json en dernier)
+        if ($bilan['erreurs'] === [] && $contenu !== null) {
+            $nouveau = $this->construireEtat($etat, $http, $fastcgi, $interfaces, $caddy, $phpCgi, $racinePublique, $contenu);
+
+            $bilan['modifie'] = $precedent === null || $this->sansHorodatage($precedent) !== $this->sansHorodatage($nouveau);
+            $bilan['etat']    = $nouveau;
+
+            if (!$simuler) {
+                try {
+                    $etat->assurerDossiers();
+                    $resultat = $generateur->installer($contenu, $etat->fichierCaddyfile());
+                    $bilan['caddyfile_modifie']    = $resultat['modifie'];
+                    $bilan['sauvegarde_caddyfile'] = $resultat['sauvegarde'];
+                    $etat->ecrire($nouveau);
+                } catch (\Throwable $e) {
+                    $bilan['erreurs'][] = 'Écriture impossible : ' . $e->getMessage();
+                }
+            }
+        }
+
+        return $this->terminer($bilan);
+    }
+
+    // ------------------------------------------------------------------
+    // Caddyfile
+    // ------------------------------------------------------------------
+
+    /** Essaie le profil robuste puis le profil minimal ; renvoie le contenu validé (ou null avec une erreur). */
+    private function choisirCaddyfile(GenerateurCaddyfile $generateur, string $caddy, int $portHttp, array $fastcgi, string $racine, EtatMoteur $etat, bool $simuler, array &$bilan): ?string
+    {
+        $journalReel       = $etat->dossierLogs() . DIRECTORY_SEPARATOR . 'caddy.log';
+        $journalValidation = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cyber-manager-validation-caddy.log';
+        $derniereErreur    = '';
+
+        foreach ([true, false] as $robuste) {
+            try {
+                $contenu = $generateur->generer($portHttp, $fastcgi, $racine, $journalReel, $robuste);
+                // En simulation, on valide avec un journal temporaire pour ne rien créer dans ProgramData.
+                $aValider = $simuler
+                    ? $generateur->generer($portHttp, $fastcgi, $racine, $journalValidation, $robuste)
+                    : $contenu;
+            } catch (\Throwable $e) {
+                $bilan['erreurs'][] = 'Caddyfile impossible à générer : ' . $e->getMessage();
+
+                return null;
+            }
+
+            $validation = $generateur->valider($aValider, $caddy);
+            if ($simuler) {
+                @unlink($journalValidation);
+            }
+
+            if ($validation['valide']) {
+                $bilan['tests']['caddyfile'] = ['ok' => true, 'profil' => $robuste ? 'robuste' : 'minimal'];
+                if (!$robuste) {
+                    $bilan['avertissements'][] = 'Caddy a refusé les options de réessai : profil minimal utilisé (' . $derniereErreur . ').';
+                }
+
+                return $contenu;
+            }
+
+            $derniereErreur = $validation['message'];
+        }
+
+        $bilan['tests']['caddyfile'] = ['ok' => false];
+        $bilan['erreurs'][] = 'Le Caddyfile est refusé par Caddy : ' . $derniereErreur;
+
+        return null;
+    }
+
+    // ------------------------------------------------------------------
+    // Tests des programmes du bundle
+    // ------------------------------------------------------------------
+
+    private function testerCaddy(string $caddy, array &$bilan): void
+    {
+        $r = Processus::executer([$caddy, 'version'], 15);
+
+        if ($r['code'] !== 0) {
+            $bilan['tests']['caddy'] = ['ok' => false];
+            $bilan['erreurs'][] = 'caddy.exe ne démarre pas : ' . $this->extrait($r);
+
+            return;
+        }
+
+        $bilan['tests']['caddy'] = ['ok' => true, 'version' => trim(strtok($r['sortie'], "\n") ?: '')];
+    }
+
+    private function testerPhpCgi(string $phpCgi, array &$bilan): void
+    {
+        $v = Processus::executer([$phpCgi, '-v'], 15);
+        if ($v['code'] !== 0) {
+            $bilan['tests']['php_cgi'] = ['ok' => false];
+            $bilan['erreurs'][] = 'php-cgi.exe ne démarre pas : ' . $this->extrait($v);
+
+            return;
+        }
+
+        $premiere = trim(strtok($v['sortie'], "\n") ?: '');
+        if (!preg_match('/^PHP (\d+\.\d+\.\d+)/', $premiere, $m)) {
+            $bilan['tests']['php_cgi'] = ['ok' => false];
+            $bilan['erreurs'][] = "Sortie inattendue de php-cgi.exe : {$premiere}";
+
+            return;
+        }
+
+        $bilan['tests']['php_cgi'] = ['ok' => true, 'version' => $premiere];
+
+        if (version_compare($m[1], self::PHP_MINIMUM, '<')) {
+            $bilan['erreurs'][] = "PHP {$m[1]} est trop ancien : Laravel 12 demande PHP " . self::PHP_MINIMUM . ' ou plus.';
+        }
+        if (!str_contains($premiere, 'cgi')) {
+            $bilan['avertissements'][] = "Ce programme ne semble pas être un php-cgi : {$premiere}";
+        }
+        if (!str_contains($v['sortie'], 'NTS')) {
+            $bilan['avertissements'][] = 'Ce PHP n\'est pas une version « NTS » (Non Thread Safe) : c\'est la version recommandée pour FastCGI.';
+        }
+
+        // Startup errors forcés à l'écran pour CE test seulement (le php.ini de production les met dans le journal).
+        $m2 = Processus::executer([$phpCgi, '-d', 'display_startup_errors=On', '-d', 'display_errors=stderr', '-m'], 15);
+        if (str_contains($m2['erreur'] . $m2['sortie'], 'Unable to load dynamic library')) {
+            $bilan['tests']['extensions'] = ['ok' => false, 'manquantes' => []];
+            $bilan['erreurs'][] = 'Une extension PHP du bundle ne se charge pas : ' . $this->extrait($m2);
+            return;
+        }
+        $modules = [];
+        foreach (preg_split('/\R/', $m2['sortie']) ?: [] as $ligne) {
+            $ligne = strtolower(trim($ligne));
+            if ($ligne !== '' && $ligne[0] !== '[') {
+                $modules[] = $ligne;
+            }
+        }
+        $manquantes = array_values(array_diff(self::EXTENSIONS_REQUISES, $modules));
+        $bilan['tests']['extensions'] = ['ok' => $manquantes === [], 'manquantes' => $manquantes];
+        if ($manquantes !== []) {
+            $bilan['erreurs'][] = 'Extensions PHP manquantes dans php-cgi : ' . implode(', ', $manquantes) . ' (à ajouter dans installer\php.ini.modele, puis reconstruire le bundle).';
+        }
+
+        // Démarrage réel de Laravel : charge vendor/autoload.php (déclenche le contrôle de plateforme de Composer)
+        $autoload = base_path('vendor' . DIRECTORY_SEPARATOR . 'autoload.php');
+        $script   = tempnam(sys_get_temp_dir(), 'cmboot');
+        if ($script === false) {
+            $bilan['avertissements'][] = 'Test de démarrage de Laravel ignoré (fichier temporaire impossible).';
+
+            return;
+        }
+
+        try {
+            file_put_contents($script, '<?php require ' . var_export($autoload, true) . "; echo 'CM_DEMARRAGE_OK';");
+            $b = Processus::executer([$phpCgi, '-q', $script], 30);
+            $ok = str_contains($b['sortie'], 'CM_DEMARRAGE_OK');
+
+            $bilan['tests']['demarrage_laravel'] = ['ok' => $ok];
+            if (!$ok) {
+                $bilan['erreurs'][] = 'Laravel ne démarre pas avec ce php-cgi : ' . $this->extrait($b);
+            }
+        } finally {
+            @unlink($script);
+        }
+    }
+
+    private function optionsPhp(): array
+    {
+        return [
+            '-d', 'upload_max_filesize=' . self::UPLOAD_MAX_FILESIZE,
+            '-d', 'post_max_size=' . self::POST_MAX_SIZE,
+        ];
+    }
+
+    private function commandeWorker(string $phpCgi, int $port): array
+    {
+        return [$phpCgi, ...$this->optionsPhp(), '-b', '127.0.0.1:' . $port];
+    }
+
+    private function verifierLimitesEnvoi(string $phpCgi, array &$bilan): void
+    {
+        $script = tempnam(sys_get_temp_dir(), 'cmlim');
+        if ($script === false) {
+            $bilan['avertissements'][] = 'Test des limites d\'envoi de fichiers ignoré (fichier temporaire impossible).';
+            return;
+        }
+
+        try {
+            file_put_contents($script, '<?php echo ini_get("upload_max_filesize"), "|", ini_get("post_max_size");');
+            $r = Processus::executer([$phpCgi, '-q', ...$this->optionsPhp(), $script], 30);
+
+            $attendu = self::UPLOAD_MAX_FILESIZE . '|' . self::POST_MAX_SIZE;
+            $obtenu  = trim($r['sortie']);
+            $ok      = $obtenu === $attendu;
+
+            $bilan['tests']['limites_envoi'] = ['ok' => $ok, 'valeurs' => $obtenu];
+            if (!$ok) {
+                $bilan['avertissements'][] = "Les limites d'envoi de fichiers ne sont pas appliquées par php-cgi (obtenu « {$obtenu} », attendu « {$attendu} ») : l'envoi de sons de plus de 2 Mo échouera.";
+            }
+        } finally {
+            @unlink($script);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // État (ports.json)
+    // ------------------------------------------------------------------
+
+    private function construireEtat(EtatMoteur $etat, array $http, array $fastcgi, array $interfaces, string $caddy, string $phpCgi, string $racinePublique, string $contenu): array
+    {
+        $workers = [];
+        foreach ($fastcgi as $port) {
+            $workers[] = ['port' => $port, 'commande' => $this->commandeWorker($phpCgi, $port)];
+        }
+
+        $udp  = ParametresResilience::portDecouverteUdp();
+        $urls = [$this->url('127.0.0.1', $http['port'])];
+        foreach ($interfaces as $ip) {
+            $urls[] = $this->url($ip, $http['port']);
+        }
+
+        return [
+            'version'          => EtatMoteur::VERSION,
+            'genere_le'        => gmdate('Y-m-d\TH:i:s\Z'),
+            'http_port'        => $http['port'],
+            'http_origine'     => $http['origine'],
+            'fastcgi_ports'    => $fastcgi,
+            'workers'          => $workers,
+            'env_workers'      => ['PHP_FCGI_MAX_REQUESTS' => self::FCGI_MAX_REQUESTS],
+            'caddy'            => $caddy,
+            'php_cgi'          => $phpCgi,
+            'php_cli'          => $etat->cheminPhpCli(),
+            'caddyfile'        => $etat->fichierCaddyfile(),
+            'caddyfile_sha256' => hash('sha256', $contenu),
+            'racine_publique'  => $racinePublique,
+            'dossier_logs'     => $etat->dossierLogs(),
+            'interfaces'       => $interfaces,
+            'urls'             => $urls,
+            'decouverte'       => [
+                'udp_port'  => $udp,
+                'http_port' => $http['port'],
+                'arguments' => ['artisan', 'cyber:decouverte', '--http-port=' . $http['port'], '--udp-port=' . $udp],
+            ],
+        ];
+    }
+
+    private function sansHorodatage(array $etat): string
+    {
+        unset($etat['genere_le']);
+
+        return (string) json_encode($etat, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    private function url(string $hote, int $port): string
+    {
+        return 'http://' . $hote . ($port === 80 ? '' : ':' . $port);
+    }
+
+    // ------------------------------------------------------------------
+    // Sorties
+    // ------------------------------------------------------------------
+
+    private function terminer(array $bilan): int
+    {
+        $bilan['ok'] = $bilan['erreurs'] === [];
+
+        if ($this->option('json')) {
+            $this->line(json_encode($bilan, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR));
+
+            return $bilan['ok'] ? self::SUCCESS : self::FAILURE;
+        }
+
+        $this->line($bilan['simulation'] ? 'Préparation du moteur — SIMULATION (rien n\'est écrit)' : 'Préparation du moteur');
+
+        foreach (['caddy' => 'Caddy', 'php_cgi' => 'php-cgi'] as $cle => $nom) {
+            if (isset($bilan['tests'][$cle])) {
+                $t = $bilan['tests'][$cle];
+                $this->line(($t['ok'] ? '  ✓ ' : '  ✗ ') . $nom . (isset($t['version']) ? ' : ' . $t['version'] : ''));
+            }
+        }
+        if (isset($bilan['tests']['extensions'])) {
+            $this->line(($bilan['tests']['extensions']['ok'] ? '  ✓ ' : '  ✗ ') . 'Extensions PHP requises');
+        }
+        if (isset($bilan['tests']['demarrage_laravel'])) {
+            $this->line(($bilan['tests']['demarrage_laravel']['ok'] ? '  ✓ ' : '  ✗ ') . 'Démarrage de Laravel avec php-cgi');
+        }
+        if (isset($bilan['tests']['caddyfile'])) {
+            $t = $bilan['tests']['caddyfile'];
+            $this->line(($t['ok'] ? '  ✓ ' : '  ✗ ') . 'Caddyfile validé par Caddy' . (isset($t['profil']) ? " (profil {$t['profil']})" : ''));
+        }
+
+        if ($bilan['etat'] !== null) {
+            $e = $bilan['etat'];
+            $this->newLine();
+            $this->table(['Réglage', 'Valeur'], [
+                ['Port HTTP', $e['http_port'] . ' (' . $e['http_origine'] . ')'],
+                ['Workers FastCGI', count($e['fastcgi_ports']) . ' : ' . implode(', ', $e['fastcgi_ports'])],
+                ['Adresses', implode("\n", $e['urls'])],
+                ['Découverte UDP', (string) $e['decouverte']['udp_port']],
+                ['Caddyfile', $e['caddyfile']],
+                ['État', $this->option('simuler') ? 'non écrit (simulation)' : ($bilan['modifie'] ? 'mis à jour' : 'inchangé')],
+            ]);
+        }
+
+        foreach ($bilan['avertissements'] as $a) {
+            $this->warn("Attention : {$a}");
+        }
+        foreach ($bilan['erreurs'] as $erreur) {
+            $this->error($erreur);
+        }
+
+        return $bilan['ok'] ? self::SUCCESS : self::FAILURE;
+    }
+
+    private function optionEntiere(string $nom, int $min, int $max): ?int
+    {
+        $valeur = $this->option($nom);
+        if ($valeur === null || $valeur === '') {
+            return null;
+        }
+
+        if (!ctype_digit((string) $valeur) || (int) $valeur < $min || (int) $valeur > $max) {
+            throw new RuntimeException("--{$nom} doit être un entier entre {$min} et {$max}.");
+        }
+
+        return (int) $valeur;
+    }
+
+    private function extrait(array $r): string
+    {
+        if ($r['delai_depasse']) {
+            return 'délai dépassé';
+        }
+
+        return mb_substr(trim($r['erreur'] !== '' ? $r['erreur'] : $r['sortie']), 0, 300);
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Console/Commands/ServeurDemarrage.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Console\Commands;
+
+use App\Services\ResilienceService;
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
+
+class ServeurDemarrage extends Command
+{
+    protected $signature = 'serveur:demarrage {--json : Résultat au format JSON (pour le service Windows)}';
+
+    protected $description = 'Au démarrage du serveur : détecte une coupure, fige les sessions au dernier signe de vie, ouvre la fenêtre de reconnexion.';
+
+    public function handle(ResilienceService $resilience): int
+    {
+        try {
+            $bilan = $resilience->traiterDemarrageServeur();
+        } catch (\Throwable $e) {
+            Log::error('Traitement du démarrage du serveur échoué : ' . $e->getMessage());
+            $this->error('Échec : ' . $e->getMessage());
+            return self::FAILURE;
+        }
+
+        if ($this->option('json')) {
+            $this->line(json_encode($bilan, JSON_UNESCAPED_UNICODE));
+            return self::SUCCESS;
+        }
+
+        $this->info("Démarrage : {$bilan['type']} (écart {$bilan['ecart_secondes']} s)");
+        if ($bilan['sessions_figees'] > 0) {
+            $this->warn("{$bilan['sessions_figees']} session(s) figée(s), {$bilan['montant_fige']} Ar figés.");
+        }
+
+        return self::SUCCESS;
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Console/Commands/ServeurArretPropre.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Console\Commands;
+
+use App\Models\CyberSetting;
+use App\Services\ResilienceService;
+use Illuminate\Console\Command;
+
+class ServeurArretPropre extends Command
+{
+    protected $signature = 'serveur:arret-propre {propre=1 : 1 pour arret propre, 0 pour anormal}';
+    protected $description = 'Écrit le statut arret_propre dans cyber_settings (pour le service Windows)';
+
+    public function handle(): int
+    {
+        $valeur = $this->argument('propre') === '1' ? '1' : '0';
+        CyberSetting::definir(ResilienceService::CLE_ARRET_PROPRE, $valeur);
+
+        return self::SUCCESS;
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : app/Services/ResilienceService.php
+------------------------------------------------------------------------------------------
+<?php
+
+namespace App\Services;
+
+use App\Models\CyberSetting;
+use App\Models\Incident;
+use App\Models\Poste;
+use App\Models\Session;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Résilience aux coupures de courant : gel rétroactif des sessions au dernier signe de vie.
+ *
+ *  - Événement A : un poste seul tombe (serveur actif)      → figerPosteInjoignable()
+ *  - Événement B : le serveur redémarre après une coupure   → traiterDemarrageServeur()
+ *
+ * Invariant : le client n'est jamais facturé pour le temps où le poste (ou le serveur)
+ * était éteint.
+ */
+class ResilienceService
+{
+    public const CLE_ALIVE           = 'serveur.alive_at';          // epoch du dernier pouls du serveur
+    public const CLE_DEMARRE         = 'serveur.demarre_at';        // epoch du dernier démarrage traité
+    public const CLE_ARRET_PROPRE    = 'serveur.arret_propre';      // '1' si le service a signalé un arrêt contrôlé
+    public const CLE_HORLOGE_BLOQUEE = 'serveur.horloge_bloquee';   // '1' tant que le gérant n'a pas confirmé l'heure
+
+    /** Écart (s) au-delà duquel le serveur est considéré comme ayant été arrêté. */
+    public const SEUIL_ARRET_SECONDES = 30;
+
+    /** Écart (jours) jugé aberrant : l'horloge est à vérifier avant tout calcul. */
+    public const ECART_ABERRANT_JOURS = 7;
+
+    public function __construct(private PosteSessionService $sessions)
+    {
+    }
+
+    // ------------------------------------------------------------------
+    // Garde d'horloge
+    // ------------------------------------------------------------------
+
+    /** Vrai tant que l'horloge est suspecte : aucune clôture ni gel automatique. */
+    public static function horlogeBloquee(): bool
+    {
+        try {
+            return CyberSetting::reseau(self::CLE_HORLOGE_BLOQUEE) === '1';
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /** Action du gérant : « L'heure est correcte, continuer ». */
+    public function confirmerHorloge(): void
+    {
+        CyberSetting::definir(self::CLE_HORLOGE_BLOQUEE, '0');
+        CyberSetting::definir(self::CLE_ALIVE, (string) now()->getTimestamp());
+        Log::info('Horloge confirmée par le gérant : automatismes rétablis.');
+    }
+
+    // ------------------------------------------------------------------
+    // Pouls du serveur (toutes les 10 s, via serveur:pulse)
+    // ------------------------------------------------------------------
+
+    public function pulse(): void
+    {
+        $maintenant = now()->getTimestamp();
+        $vu         = (int) (CyberSetting::reseau(self::CLE_ALIVE) ?? 0);
+
+        // Horloge revenue en arrière : on ne piétine pas la preuve du dernier signe de vie.
+        if ($vu > 0 && $maintenant < $vu - 5 && ParametresResilience::horlogeGardeActive()) {
+            if (!self::horlogeBloquee()) {
+                CyberSetting::definir(self::CLE_HORLOGE_BLOQUEE, '1');
+                Log::warning('Horloge du serveur revenue en arrière : automatismes suspendus jusqu\'à confirmation du gérant.');
+            }
+            return;
+        }
+
+        CyberSetting::definir(self::CLE_ALIVE, (string) $maintenant);
+    }
+
+    // ------------------------------------------------------------------
+    // Fenêtre de reconnexion après redémarrage du serveur
+    // ------------------------------------------------------------------
+
+    /** Pendant cette fenêtre : aucune clôture ni abandon automatique (les PC mettent du temps à revenir). */
+    public function fenetreReconnexionActive(): bool
+    {
+        $debut = (int) (CyberSetting::reseau(self::CLE_DEMARRE) ?? 0);
+        if ($debut <= 0) {
+            return false;
+        }
+
+        return now()->getTimestamp() < $debut + ParametresResilience::fenetreReconnexionMinutes() * 60;
+    }
+
+    // ------------------------------------------------------------------
+    // Événement B : redémarrage du serveur (appelé par serveur:demarrage, AVANT le serveur web)
+    // ------------------------------------------------------------------
+
+    /**
+     * @return array{type:string, incident_id:?int, sessions_figees:int, montant_fige:int, ecart_secondes:int}
+     */
+public function traiterDemarrageServeur(): array
+    {
+        $now        = now();
+        $maintenant = $now->getTimestamp();
+
+        $bilan = [
+            'type'            => 'normal',
+            'incident_id'     => null,
+            'sessions_figees' => 0,
+            'montant_fige'    => 0,
+            'ecart_secondes'  => 0,
+        ];
+
+        try {
+            $alive = (int) (CyberSetting::reseau(self::CLE_ALIVE) ?? 0);
+            if ($alive <= 0) {
+                $this->marquerDemarrage($maintenant);
+                $bilan['type'] = 'premier_demarrage';
+                return $bilan;
+            }
+
+            $dernierHb   = Poste::query()->max('dernier_heartbeat');
+            $hb          = $dernierHb ? Carbon::parse($dernierHb)->getTimestamp() : 0;
+            $derniereVie = max($alive, $hb);
+            $ecart       = $maintenant - $derniereVie;
+            $debut       = $this->depuisTimestamp($derniereVie);
+            $arretPropre = CyberSetting::reseau(self::CLE_ARRET_PROPRE) === '1';
+
+            $bilan['ecart_secondes'] = $ecart;
+
+            // 1) Horloge suspecte
+            if (ParametresResilience::horlogeGardeActive()
+                && ($ecart < -5 || $ecart > self::ECART_ABERRANT_JOURS * 86400)) {
+                $incident = $this->creerIncident(Incident::TYPE_HORLOGE, "horloge:{$derniereVie}", $debut, $now, [
+                    'ecart_secondes' => $ecart,
+                ]);
+
+                CyberSetting::definir(self::CLE_HORLOGE_BLOQUEE, '1');
+                CyberSetting::definir(self::CLE_DEMARRE, (string) $maintenant);
+                CyberSetting::definir(self::CLE_ARRET_PROPRE, '0');
+
+                Log::warning("Démarrage : horloge suspecte (écart {$ecart} s). Automatismes suspendus.");
+                $bilan['type']        = 'horloge_suspecte';
+                $bilan['incident_id'] = $incident->id;
+                return $bilan;
+            }
+
+            // 2) Redémarrage rapide : rien à figer
+            if ($ecart <= self::SEUIL_ARRET_SECONDES) {
+                $this->marquerDemarrage($maintenant);
+                return $bilan;
+            }
+
+            // 3) Coupure : figer les sessions en cours sans jamais lever d'exception bloquante
+            $enCours = Session::query()
+                ->where('etat', 'en_cours')
+                ->whereNotNull('poste_id')
+                ->with('poste')
+                ->get();
+
+            $bilan['type'] = 'coupure_serveur';
+
+            if ($enCours->isEmpty() && $arretPropre) {
+                $this->marquerDemarrage($maintenant);
+                $bilan['type'] = 'arret_sans_session';
+                return $bilan;
+            }
+
+            $incident = $this->creerIncident(Incident::TYPE_COUPURE_SERVEUR, "serveur:{$derniereVie}", $debut, $now, [
+                'arret_propre'   => $arretPropre,
+                'ecart_secondes' => $ecart,
+            ]);
+
+            foreach ($enCours as $session) {
+                try {
+                    $poste = $session->poste;
+                    if ($poste === null) continue;
+
+                    $gel = $poste->dernier_heartbeat ?? $session->date_heure_debut ?? $now;
+
+                    DB::transaction(function () use ($poste, $gel, $incident) {
+                        $p = Poste::whereKey($poste->id)->lockForUpdate()->first();
+                        if ($p !== null) {
+                            $this->sessions->suspendre($p, $gel, Session::PAUSE_COUPURE_SERVEUR, $incident->id);
+                        }
+                    });
+                } catch (\Throwable $exSession) {
+                    Log::warning("Impossible de figer la session #{$session->id} post-coupure : " . $exSession->getMessage());
+                }
+            }
+
+            $figees  = Session::where('incident_id', $incident->id)->get();
+            $montant = (int) $figees->sum(fn (Session $s) => $this->sessions->montant($s));
+
+            $incident->update([
+                'nb_sessions_figees'  => $figees->count(),
+                'montant_fige_total'  => $montant,
+                'politique_appliquee' => ParametresResilience::politiqueReprise(),
+                'statut'              => $figees->isEmpty() ? Incident::STATUT_TRAITE : Incident::STATUT_OUVERT,
+                'traite_at'           => $figees->isEmpty() ? $now : null,
+            ]);
+
+            $this->marquerDemarrage($maintenant);
+            Log::warning("Coupure serveur traitée : {$figees->count()} session(s) figée(s) ({$montant} Ar).");
+
+            $bilan['incident_id']     = $incident->id;
+            $bilan['sessions_figees'] = $figees->count();
+            $bilan['montant_fige']    = $montant;
+        } catch (\Throwable $e) {
+            Log::error("Erreur non bloquante dans traiterDemarrageServeur : " . $e->getMessage());
+            $this->marquerDemarrage($maintenant);
+            $bilan['type'] = 'erreur_recuperee';
+        }
+
+        return $bilan;
+    }
+
+    // ------------------------------------------------------------------
+    // Événement A : un poste seul tombe (appelé par postes:maintenance)
+    // ------------------------------------------------------------------
+
+    /**
+     * Fige rétroactivement la session « en cours » d'un poste injoignable depuis plus que le délai
+     * d'injoignabilité, puis coupe son accès Internet.
+     */
+    public function figerPosteInjoignable(Poste $poste): ?Session
+    {
+        if (self::horlogeBloquee()) {
+            return null;
+        }
+
+        $delai = ParametresResilience::delaiInjoignableSecondes();
+
+        $session = DB::transaction(function () use ($poste, $delai) {
+            $p = Poste::whereKey($poste->id)->lockForUpdate()->first();
+            $s = $p?->sessionActive();
+            if ($s === null || $s->etat !== 'en_cours') {
+                return null;
+            }
+
+            $dernier = $p->dernier_heartbeat;
+            if ($dernier !== null && $dernier->gt(now()->subSeconds($delai))) {
+                return null;   // revenu entre-temps
+            }
+
+            $debut = $s->date_heure_debut ?? now();
+            $gel   = ($dernier === null || $dernier->lt($debut)) ? $debut->copy() : $dernier->copy();
+
+            $incident = Incident::firstOrCreate(
+                ['cle' => "poste:{$p->id}:{$gel->getTimestamp()}"],
+                [
+                    'type'                => Incident::TYPE_COUPURE_POSTE,
+                    'debut_at'            => $gel,
+                    'poste_id'            => $p->id,
+                    'nb_sessions_figees'  => 1,
+                    'politique_appliquee' => ParametresResilience::politiqueReprise(),
+                    'statut'              => Incident::STATUT_OUVERT,
+                    'details'             => ['poste' => $p->nom_poste, 'session_id' => $s->id],
+                ]
+            );
+
+            $this->sessions->suspendre($p, $gel, Session::PAUSE_COUPURE_POSTE, $incident->id);
+
+            $figee = $s->fresh();
+            $incident->update(['montant_fige_total' => $this->sessions->montant($figee)]);
+
+            return $figee;
+        });
+
+        if ($session === null) {
+            return null;
+        }
+
+        Log::warning("Poste {$poste->nom_poste} injoignable : session #{$session->id} figée au dernier signe de vie ({$session->date_heure_suspension}).");
+        $this->sessions->deconnecterReseau($poste);
+
+        return $session;
+    }
+
+    // ------------------------------------------------------------------
+    // Outils internes
+    // ------------------------------------------------------------------
+
+    private function marquerDemarrage(int $maintenant): void
+    {
+        CyberSetting::definir(self::CLE_DEMARRE, (string) $maintenant);
+        CyberSetting::definir(self::CLE_ARRET_PROPRE, '0');
+        CyberSetting::definir(self::CLE_ALIVE, (string) $maintenant);
+    }
+
+    private function creerIncident(string $type, string $cle, Carbon $debut, Carbon $fin, array $details = []): Incident
+    {
+        return Incident::firstOrCreate(['cle' => $cle], [
+            'type'                => $type,
+            'debut_at'            => $debut,
+            'fin_at'              => $fin,
+            'duree_secondes'      => max(0, $fin->getTimestamp() - $debut->getTimestamp()),
+            'politique_appliquee' => ParametresResilience::politiqueReprise(),
+            'statut'              => Incident::STATUT_OUVERT,
+            'details'             => $details,
+        ]);
+    }
+
+    /** Carbon 3 renvoie de l'UTC par défaut : on impose le fuseau de l'application. */
+    private function depuisTimestamp(int $ts): Carbon
+    {
+        return Carbon::createFromTimestamp($ts, config('app.timezone'));
+    }
+}
+
+
+##########################################################################################
+# 2. SUPERVISEUR SERVEUR (.NET C#)
+##########################################################################################
+[Dossier résolu : E:\xampp\htdocs\cyber-manager-server]
+
+
+------------------------------------------------------------------------------------------
+FICHIER : CyberManager.Server.Host/HealthMonitor.cs
+------------------------------------------------------------------------------------------
+using System.Text.Json;
+using CyberManager.Server.Common;
+using CyberManager.Server.Common.Ipc;
+
+namespace CyberManager.Server.Host;
+
+internal sealed record ResultatSante(
+    bool Joignable,
+    bool Ok,
+    bool BaseOk,
+    double? PlanificateurSecondes,
+    bool HorlogeBloquee,
+    string? Erreur);
+
+internal sealed record EvaluationSante(
+    string Etat,
+    string Message,
+    List<string> Avertissements,
+    ResultatSante Sante);
+
+/// <summary>
+/// Interroge GET /api/sante avec une tolérance robuste aux ralentissements passagers.
+/// Ne coupe jamais Caddy brutalement pour un simple pic de charge.
+/// </summary>
+internal sealed class HealthMonitor
+{
+    // Tolérance de 10 s au lieu de 5 s pour absorber les accès disque sans paniquer
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private static readonly TimeSpan Cooldown = TimeSpan.FromSeconds(120);
+
+    private readonly ChildProcessManager _enfants;
+    private readonly DatabaseGuard _base;
+
+    private int _echecsWeb;
+    private int _echecsBase;
+    private bool _baseCorrompue;
+    private DateTime _dernierRedemarrageWeb = DateTime.MinValue;
+    private DateTime _dernierRedemarragePlanificateur = DateTime.MinValue;
+
+    public HealthMonitor(ChildProcessManager enfants, DatabaseGuard baseGuard)
+    {
+        _enfants = enfants;
+        _base = baseGuard;
+    }
+
+    public void Reinitialiser()
+    {
+        _echecsWeb = 0;
+        _echecsBase = 0;
+        _baseCorrompue = false;
+        _dernierRedemarrageWeb = DateTime.MinValue;
+        _dernierRedemarragePlanificateur = DateTime.MinValue;
+    }
+
+    public async Task<ResultatSante> InterrogerAsync(int port, CancellationToken ct)
+    {
+        try
+        {
+            using var reponse = await Http.GetAsync($"http://127.0.0.1:{port}/api/sante", ct);
+            var corps = await reponse.Content.ReadAsStringAsync(ct);
+
+            bool ok = false, baseOk = false, horloge = false;
+            double? planificateur = null;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(corps);
+                var r = doc.RootElement;
+                if (r.ValueKind == JsonValueKind.Object)
+                {
+                    ok = Booleen(r, "ok");
+                    baseOk = r.TryGetProperty("base", out _) ? Booleen(r, "base") : ok;
+                    horloge = Booleen(r, "horloge_bloquee");
+
+                    if (r.TryGetProperty("planificateur_s", out var p) && p.ValueKind == JsonValueKind.Number)
+                    {
+                        planificateur = p.GetDouble();
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+            }
+
+            return new ResultatSante(
+                true,
+                reponse.IsSuccessStatusCode && ok,
+                baseOk,
+                planificateur,
+                horloge,
+                reponse.IsSuccessStatusCode ? null : $"HTTP {(int)reponse.StatusCode}");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new ResultatSante(false, false, false, null, false, ex.Message);
+        }
+    }
+
+    private static bool Booleen(JsonElement racine, string nom) =>
+        racine.TryGetProperty(nom, out var v) && v.ValueKind == JsonValueKind.True;
+
+    public async Task<ResultatSante> AttendreAsync(int port, TimeSpan delai, Action surveiller, CancellationToken ct)
+    {
+        var limite = DateTime.UtcNow + delai;
+        ResultatSante dernier;
+
+        while (true)
+        {
+            surveiller();
+            dernier = await InterrogerAsync(port, ct);
+
+            if (dernier.Ok || DateTime.UtcNow >= limite)
+            {
+                return dernier;
+            }
+
+            await Task.Delay(1000, ct);
+        }
+    }
+
+    public async Task<EvaluationSante> ExecuterCycleAsync(int port, ServeurConfig config, CancellationToken ct)
+    {
+        var avertissements = new List<string>();
+        var s = await InterrogerAsync(port, ct);
+
+        if (!s.Joignable)
+        {
+            _echecsWeb++;
+            _echecsBase = 0;
+            avertissements.Add("Le serveur web répond lentement.");
+
+            // Seuil porté à 6 échecs consécutifs (60 secondes de panne réelle) avant d'envisager une relance
+            if (_echecsWeb >= 6 && PeutAgir(ref _dernierRedemarrageWeb))
+            {
+                _enfants.Redemarrer(TypeProcessus.Caddy, $"aucune réponse de santé depuis {_echecsWeb} contrôles");
+            }
+        }
+        else
+        {
+            _echecsWeb = 0;
+
+            if (s.Ok)
+            {
+                _echecsBase = 0;
+                _baseCorrompue = false;
+            }
+            else if (!s.BaseOk)
+            {
+                _echecsBase++;
+                avertissements.Add("La base de données ne répond pas correctement.");
+
+                if (_echecsBase >= 4)
+                {
+                    var controle = _base.Controler();
+                    _baseCorrompue = !controle.Ok;
+                    if (_baseCorrompue)
+                    {
+                        Journal.Ecrire($"Santé : contrôle intégrité échoué : {controle.Detail}");
+                    }
+                }
+            }
+        }
+
+        // Retard du planificateur : avertissement bienveillant sans tuer les processus
+        if (s.Joignable && s.Ok && s.PlanificateurSecondes is double retard && !s.HorlogeBloquee
+            && retard > Math.Max(90, config.RetardPlanificateurSecondes))
+        {
+            avertissements.Add($"Tâches de fond en cours ({retard:F0} s).");
+        }
+
+        string etat;
+        string message;
+
+        var panne = _enfants.PanneCritique();
+        if (panne != null)
+        {
+            etat = EtatServeur.EnPanne;
+            message = panne;
+        }
+        else if (!s.Joignable && _echecsWeb >= 6)
+        {
+            etat = EtatServeur.EnPanne;
+            message = "Le serveur web ne répond plus.";
+        }
+        else if (_baseCorrompue)
+        {
+            etat = EtatServeur.BaseARestaurer;
+            message = "La base de données semble endommagée : restauration nécessaire.";
+        }
+        else if (s.HorlogeBloquee)
+        {
+            etat = EtatServeur.HorlogeAVerifier;
+            message = "L'heure de l'ordinateur doit être vérifiée.";
+        }
+        else
+        {
+            avertissements.AddRange(_enfants.Degradations());
+
+            if (avertissements.Count > 0)
+            {
+                etat = EtatServeur.Degrade;
+                message = avertissements[0];
+            }
+            else
+            {
+                etat = EtatServeur.Pret;
+                message = "Tout fonctionne.";
+            }
+        }
+
+        return new EvaluationSante(etat, message, avertissements, s);
+    }
+
+    private static bool PeutAgir(ref DateTime dernier)
+    {
+        if (DateTime.UtcNow - dernier < Cooldown) return false;
+        dernier = DateTime.UtcNow;
+        return true;
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : CyberManager.Server.Host/EnvironnementPhp.cs
+------------------------------------------------------------------------------------------
+using System.Diagnostics;
+using CyberManager.Server.Common;
+
+namespace CyberManager.Server.Host;
+
+/// <summary>
+/// Variables d'environnement imposées à TOUS les processus PHP et à Caddy (§2.2.3 du cahier) :
+/// Laravel est en lecture seule dans Program Files et écrit dans ProgramData.
+/// Ces variables priment sur le .env (le dotenv de Laravel ne les écrase pas).
+/// </summary>
+internal static class EnvironnementPhp
+{
+    public static void Appliquer(ProcessStartInfo psi, IDictionary<string, string>? supplement = null)
+    {
+        var env = psi.Environment;
+
+        env["CYBER_DONNEES_DIR"] = Chemins.Donnees;
+        env["CYBER_CADDY"] = Chemins.Caddy;
+        env["CYBER_PHP_CGI"] = Chemins.PhpCgi;
+        env["CYBER_SERVICE_HOTE"] = "1";
+
+        env["DB_CONNECTION"] = "sqlite";
+        env["DB_DATABASE"] = Chemins.BaseSqlite;
+        env["APP_STORAGE_PATH"] = Chemins.Storage;
+
+        env["APP_SERVICES_CACHE"] = Path.Combine(Chemins.Cache, "services.php");
+        env["APP_PACKAGES_CACHE"] = Path.Combine(Chemins.Cache, "packages.php");
+        env["APP_CONFIG_CACHE"] = Path.Combine(Chemins.Cache, "config.php");
+        env["APP_ROUTES_CACHE"] = Path.Combine(Chemins.Cache, "routes-v7.php");
+        env["APP_EVENTS_CACHE"] = Path.Combine(Chemins.Cache, "events.php");
+
+        // Le compte de service n'a pas forcément de dossier temporaire utilisable
+        env["TMP"] = Chemins.Temp;
+        env["TEMP"] = Chemins.Temp;
+
+        // php.ini : généré à chaque lancement à partir du modèle du projet, avec les chemins réels de CETTE machine.
+        // PHPRC l'impose ; PHP_INI_SCAN_DIR vide empêche tout fichier supplémentaire (XAMPP, PHPRC hérité, C:\Windows\php.ini...).
+        var dossierPhp = Path.GetDirectoryName(Chemins.PhpCgi) ?? "";
+        env["PHPRC"] = GenerateurPhpIni.Assurer();
+        env["PHP_INI_SCAN_DIR"] = "";
+
+        // Caddy (admin off) : évite toute dépendance au profil utilisateur (%AppData%) du compte de service
+        env["XDG_CONFIG_HOME"] = Path.Combine(Chemins.Runtime, "caddy-config");
+        env["XDG_DATA_HOME"] = Path.Combine(Chemins.Runtime, "caddy-data");
+
+        // DLL des extensions PHP
+        var pathActuel = env.TryGetValue("PATH", out var p) ? p : "";
+        env["PATH"] = dossierPhp + ";" + pathActuel;
+
+        if (supplement != null)
+        {
+            foreach (var (cle, valeur) in supplement)
+            {
+                env[cle] = valeur;
+            }
+        }
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : CyberManager.Server.Host/FlagArretPropre.cs
+------------------------------------------------------------------------------------------
+using System.Text;
+using CyberManager.Server.Common;
+
+namespace CyberManager.Server.Host;
+
+/// <summary>
+/// etat\arret_propre.flag : « true » = arrêt contrôlé ; « false » = serveur en marche (ou coupure si on le retrouve ainsi).
+/// Écriture durable (WriteThrough + Flush sur disque + remplacement atomique) : c'est la preuve qui survit à la coupure.
+/// </summary>
+internal static class FlagArretPropre
+{
+    /// <summary>null si le fichier est absent ou illisible (première installation).</summary>
+    public static bool? Lire()
+    {
+        try
+        {
+            if (!File.Exists(Chemins.FlagArretPropre)) return null;
+
+            var t = File.ReadAllText(Chemins.FlagArretPropre).Trim().ToLowerInvariant();
+            return t is "true" or "1";
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void Ecrire(bool propre)
+    {
+        Directory.CreateDirectory(Chemins.Etat);
+
+        var temporaire = Chemins.FlagArretPropre + ".tmp";
+        var octets = new UTF8Encoding(false).GetBytes(propre ? "true" : "false");
+
+        using (var fs = new FileStream(temporaire, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+        {
+            fs.Write(octets, 0, octets.Length);
+            fs.Flush(true);
+        }
+
+        File.Move(temporaire, Chemins.FlagArretPropre, true);
+    }
+}
+
+------------------------------------------------------------------------------------------
+FICHIER : CyberManager.Server.Control/Presentation.cs
+------------------------------------------------------------------------------------------
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using CyberManager.Server.Common;
+using CyberManager.Server.Common.Ipc;
+using System.Text.Json;
+
+namespace CyberManager.Server.Control;
+
+internal enum Niveau { Vert, Orange, Rouge, Gris }
+
+internal sealed record VueGlobale(Niveau Niveau, string Titre, string Message);
+
+internal readonly record struct Droits(
+    bool Demarrer,
+    bool Arreter,
+    bool Redemarrer,
+    bool Sauvegarder,
+    bool Code,
+    bool Ouvrir,
+    bool CopierAdresse);
+
+/// <summary>Règles d'affichage partagées par la fenêtre et le menu de la zone de notification.</summary>
+internal static class Presentation
+{
+    /// <summary>Madagascar : UTC+3 toute l'année, sans heure d'été.</summary>
+    public static readonly TimeSpan DecalageMadagascar = TimeSpan.FromHours(3);
+
+    public static Color Couleur(Niveau n) => n switch
+    {
+        Niveau.Vert => Color.FromArgb(0x2E, 0x9E, 0x4F),
+        Niveau.Orange => Color.FromArgb(0xF0, 0xA0, 0x20),
+        Niveau.Rouge => Color.FromArgb(0xD9, 0x36, 0x36),
+        _ => Color.FromArgb(0x80, 0x86, 0x90)
+    };
+
+    public static Color CouleurTexte(Niveau n) => n switch
+    {
+        Niveau.Vert => Color.FromArgb(0x1E, 0x7B, 0x3A),
+        Niveau.Orange => Color.FromArgb(0xB3, 0x6B, 0x00),
+        Niveau.Rouge => Color.FromArgb(0xB4, 0x23, 0x18),
+        _ => Color.FromArgb(0x55, 0x5B, 0x66)
+    };
+
+    public static VueGlobale Resumer(InstantaneServeur s)
+    {
+        switch (s.Liaison)
+        {
+            case Liaison.Connexion:
+                return new VueGlobale(Niveau.Gris, "Connexion au serveur…", "Recherche du service Cyber Manager sur cet ordinateur.");
+
+            case Liaison.Reconnexion:
+                return new VueGlobale(Niveau.Gris, "Reconnexion en cours…",
+                    string.IsNullOrWhiteSpace(s.Detail)
+                        ? "Le service ne répond pas pour le moment : nouvelle tentative automatique."
+                        : s.Detail);
+
+            case Liaison.ServiceAbsent:
+                return new VueGlobale(Niveau.Rouge, "Service introuvable",
+                    "Cyber Manager n'est pas installé correctement sur cet ordinateur. Cliquez sur « Réparer ».");
+
+            case Liaison.ServiceArrete:
+                return new VueGlobale(Niveau.Rouge, "Service arrêté",
+                    "Le service Windows de Cyber Manager est arrêté : les postes ne peuvent plus se connecter. Cliquez sur « Réparer » pour le relancer.");
+
+            case Liaison.Injoignable:
+                return new VueGlobale(Niveau.Rouge, "Service injoignable",
+                    "Le service est lancé mais ne répond pas. Cliquez sur « Réparer » pour le relancer ; si cela persiste, exportez le diagnostic.");
+        }
+
+        var st = s.Statut ?? new StatutServeur();
+        var message = string.IsNullOrWhiteSpace(st.Message) ? "" : st.Message;
+
+        switch (st.Etat)
+        {
+            case EtatServeur.Pret:
+                return new VueGlobale(Niveau.Vert, "Serveur opérationnel",
+                    st.SessionsEnCours is > 0 and var n
+                        ? $"Les postes peuvent se connecter · {Sessions(n)} en cours."
+                        : "Les postes peuvent se connecter.");
+
+            case EtatServeur.Degrade:
+                return new VueGlobale(Niveau.Orange, "Serveur dégradé",
+                    message.Length > 0 ? message : "Le serveur fonctionne, mais un élément demande votre attention.");
+
+            case EtatServeur.Demarrage:
+                return new VueGlobale(Niveau.Orange, "Démarrage en cours…",
+                    message.Length > 0 ? message : "Le serveur se met en route, merci de patienter.");
+
+            case EtatServeur.Arrete:
+                return new VueGlobale(Niveau.Rouge, "Serveur arrêté",
+                    "Les postes ne peuvent plus se connecter. Cliquez sur « Démarrer » pour relancer le serveur.");
+
+            case EtatServeur.EnPanne:
+                return new VueGlobale(Niveau.Rouge, "Serveur en panne",
+                    message.Length > 0 ? message : "Un élément essentiel ne démarre pas. Essayez « Redémarrer », sinon exportez le diagnostic.");
+
+            case EtatServeur.BaseARestaurer:
+                return new VueGlobale(Niveau.Rouge, "Base de données à restaurer",
+                    message.Length > 0 ? message : "La base de données est endommagée : une restauration de la dernière sauvegarde est nécessaire.");
+
+            case EtatServeur.HorlogeAVerifier:
+                return new VueGlobale(Niveau.Orange, "Heure de l'ordinateur à vérifier",
+                    message.Length > 0 ? message : "L'heure de Windows paraît incorrecte : aucune session n'est figée ni clôturée tant qu'elle n'est pas confirmée.");
+
+            default:
+                return new VueGlobale(Niveau.Orange, st.Etat, message);
+        }
+    }
+
+    public static Droits CalculerDroits(InstantaneServeur s, bool occupe)
+    {
+        var st = s.Statut;
+        var connecte = s.Liaison == Liaison.Connecte && st != null;
+        var etat = st?.Etat ?? "";
+        var adresse = MeilleureUrl(st) != null;
+
+        return new Droits(
+            Demarrer: connecte && !occupe && etat != EtatServeur.Pret && etat != EtatServeur.Demarrage,
+            Arreter: connecte && !occupe && etat != EtatServeur.Arrete && etat != EtatServeur.Demarrage,
+            Redemarrer: connecte && !occupe && etat != EtatServeur.Demarrage,
+            Sauvegarder: connecte && !occupe,
+            Code: connecte && !occupe,
+            Ouvrir: adresse && st != null && etat != EtatServeur.Arrete,
+            CopierAdresse: adresse);
+    }
+
+    public static string? MeilleureUrl(StatutServeur? st)
+    {
+        var urls = st?.Urls;
+        if (urls == null || urls.Count == 0) return null;
+
+        foreach (var u in urls)
+        {
+            if (!EstBoucleLocale(u)) return u;
+        }
+
+        return urls[0];
+    }
+
+    public static bool EstBoucleLocale(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+
+        var hote = uri.Host;
+        return hote.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+               || (IPAddress.TryParse(hote, out var ip) && IPAddress.IsLoopback(ip));
+    }
+
+    /// <summary>
+    /// Récupère le nom de domaine mémorisable configuré dans Cyber Manager (cyber.lan, cyber-manager.com, etc.).
+    /// </summary>
+    private static readonly HttpClient HttpSante = new() { Timeout = TimeSpan.FromSeconds(4) };
+
+    public static async Task<string?> LireDomaineAsync(int port)
+    {
+        try
+        {
+            using var reponse = await HttpSante.GetAsync($"http://127.0.0.1:{port}/api/sante");
+            if (!reponse.IsSuccessStatusCode) return null;
+
+            using var doc = JsonDocument.Parse(await reponse.Content.ReadAsStringAsync());
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("domaine", out var d)
+                || d.ValueKind != JsonValueKind.String) return null;
+
+            var valeur = d.GetString()?.Trim().ToLowerInvariant();
+            return !string.IsNullOrEmpty(valeur) && Regex.IsMatch(valeur, @"^[a-z0-9]([a-z0-9\-\.]*[a-z0-9])?$") ? valeur : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static bool EstIncident(IncidentCoupure? i)
+    {
+        if (i == null) return false;
+
+        return i.Id != null
+               || i.Type.Contains("coupure", StringComparison.OrdinalIgnoreCase)
+               || i.Type.Contains("horloge", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string CleIncident(IncidentCoupure i) =>
+        $"{i.Type}|{i.Id}|{i.EcartSecondes}|{i.SessionsFigees}|{i.MontantFige}";
+
+    public static bool EstHorloge(IncidentCoupure i) => i.Type.Contains("horloge", StringComparison.OrdinalIgnoreCase);
+
+    public static string TexteIncident(StatutServeur st)
+    {
+        var i = st.Incident!;
+
+        if (EstHorloge(i))
+        {
+            return "L'heure de cet ordinateur paraissait incorrecte au démarrage (pile du BIOS, synchronisation…). "
+                   + "Par prudence, aucune session n'a été figée ni clôturée automatiquement. "
+                   + "Vérifiez l'heure de Windows, puis confirmez-la dans l'interface web (page Incidents).";
+        }
+
+        var sb = new StringBuilder("Arrêt anormal détecté (coupure de courant probable)");
+        if (i.EcartSecondes > 0) sb.Append($" : serveur indisponible environ {Duree(i.EcartSecondes)}");
+        sb.Append('.');
+
+        if (st.ServeurDemarreLe is { } demarre) sb.Append($" Redémarrage à {Heure(demarre)}.");
+
+        if (i.SessionsFigees > 0)
+        {
+            sb.Append($" {Sessions(i.SessionsFigees)} payante(s) figée(s) au dernier signe de vie ({Montant(i.MontantFige)} Ar) : le temps de la coupure n'est pas facturé.");
+        }
+        else
+        {
+            sb.Append(" Aucune session payante n'était en cours.");
+        }
+
+        sb.Append(" Détails dans la page Incidents de l'interface web.");
+        return sb.ToString();
+    }
+
+    public static string TexteIncidentCourt(StatutServeur st)
+    {
+        var i = st.Incident!;
+
+        if (EstHorloge(i)) return "L'heure de l'ordinateur est suspecte : aucune session n'a été figée automatiquement.";
+
+        return i.SessionsFigees > 0
+            ? $"Arrêt anormal détecté. {Sessions(i.SessionsFigees)} payante(s) figée(s) ({Montant(i.MontantFige)} Ar)."
+            : "Arrêt anormal détecté. Aucune session payante n'était en cours.";
+    }
+
+    public static string Sessions(long n) => n == 1 ? "1 session" : $"{n} sessions";
+
+    public static string Montant(long ar) =>
+        string.Format(CultureInfo.InvariantCulture, "{0:N0}", ar).Replace(',', ' ');
+
+    public static string Heure(DateTimeOffset d) =>
+        d.ToOffset(DecalageMadagascar).ToString("HH:mm", CultureInfo.InvariantCulture);
+
+    public static string DateHeure(DateTimeOffset d) =>
+        d.ToOffset(DecalageMadagascar).ToString("dd/MM HH:mm", CultureInfo.InvariantCulture);
+
+    public static string Duree(long secondes)
+    {
+        if (secondes < 60) return $"{secondes} s";
+        if (secondes < 3600) return $"{secondes / 60} min";
+
+        if (secondes < 86400)
+        {
+            var h = secondes / 3600;
+            var m = secondes % 3600 / 60;
+            return m == 0 ? $"{h} h" : $"{h} h {m:00} min";
+        }
+
+        var j = secondes / 86400;
+        var hh = secondes % 86400 / 3600;
+        return hh == 0 ? $"{j} j" : $"{j} j {hh} h";
+    }
+
+    public static string DureeCourte(double secondes) => Duree((long)Math.Max(0, Math.Round(secondes)));
+
+    public static string Taille(long mo)
+    {
+        if (mo >= 1024)
+        {
+            return (mo / 1024.0).ToString("0.0", CultureInfo.InvariantCulture).Replace('.', ',') + " Go";
+        }
+
+        return mo + " Mo";
+    }
+}
+
+
+==========================================================================================
+BILAN DE LA GÉNÉRATION
+==========================================================================================
+Fichiers inclus : 12
+Fichiers manquants : 0

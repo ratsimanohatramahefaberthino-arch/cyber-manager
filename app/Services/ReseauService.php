@@ -2,136 +2,103 @@
 
 namespace App\Services;
 
+use App\Models\CyberSetting;
+
 /**
- * Service Réseau dynamique — Règles 1 & 3 (aucune IP en dur, tout-terrain multi-cartes).
+ * Service Réseau dynamique : zéro IP, zéro masque, zéro nom en dur.
  *
- * Détecte les adresses réelles et les passerelles de CHAQUE carte réseau physique (Ethernet, Wi-Fi),
- * sans se laisser tromper par les cartes virtuelles ou les câbles débranchés.
+ * Détection (indépendante de la langue de Windows) :
+ *   - adresses + masques réels : net_get_interfaces() ;
+ *   - passerelle par carte : « route print » (colonnes numériques, aucun accent à interpréter) ;
+ *   - repli : ipconfig, avec des expressions qui acceptent « Passerelle par défaut » / « Masque de sous-réseau ».
  */
 class ReseauService
 {
-    private const CARTES_IGNOREES = '/vEthernet|VirtualBox|VMware|Hyper-V|WSL|Loopback|Bluetooth|Tailscale|ZeroTier|Docker|Npcap|TAP-|vEthernet/i';
+    /** Nom d'accès local proposé tant que le gérant n'en a pas choisi un (modifiable, mémorisé dans cyber_settings). */
+    public const DOMAINE_PAR_DEFAUT = 'cyber.lan';
 
-    /**
-     * Retourne la liste complète des cartes réseau physiques actives
-     * avec leur nom, leur adresse IP et leur passerelle réelle.
-     */
-    public static function interfaces(): array
+    private const CARTES_IGNOREES = '/vEthernet|VirtualBox|VMware|Hyper-V|WSL|Loopback|Bluetooth|Tailscale|ZeroTier|Docker|Npcap|TAP-/i';
+    private const DUREE_MEMO = 20;
+
+    private static ?array $memo = null;
+    private static int $memoAt = 0;
+
+    /** Nom d'accès local du cyber (réglage du gérant, sinon valeur par défaut unique). */
+    public static function domaineLocal(): string
     {
-        $cartes = [];
-
-        if (strtoupper(substr(PHP_OS, 0, 3)) === 'WIN') {
-            $cartes = self::analyserIpconfigWindows();
+        try {
+            $d = CyberSetting::reseau('portail_domaine');
+        } catch (\Throwable) {
+            $d = null;
         }
+        $d = strtolower(trim((string) $d));
 
-        // Si ipconfig n'a rien donné ou sous Linux/Mac : fallback standard
-        if (empty($cartes)) {
-            $adresses = self::adressesBrutes();
-            $gwDefaut = self::passerelleParDefautSysteme();
-
-            foreach ($adresses as $item) {
-                $cartes[] = [
-                    'nom'        => $item['interface'] ?: 'Carte réseau',
-                    'ip'         => $item['ip'],
-                    'masque'     => $item['masque'],
-                    'passerelle' => $gwDefaut,
-                ];
-            }
-        }
-
-        return $cartes;
+        return $d !== '' ? $d : self::DOMAINE_PAR_DEFAUT;
     }
 
-    /**
-     * Analyse directe et ultra-rapide de ipconfig sous Windows (30 ms au lieu de 2000 ms avec PowerShell).
-     */
-    private static function analyserIpconfigWindows(): array
+    // ------------------------------------------------------------------
+    // Cartes réseau
+    // ------------------------------------------------------------------
+
+    /** @return array<int, array{nom:string, ip:string, masque:?string, passerelle:?string}> */
+    public static function interfaces(): array
     {
-        $output = @shell_exec('chcp 65001 >nul && ipconfig /all');
-        if (!$output) {
-            $output = @shell_exec('ipconfig');
-        }
-        if (!$output) {
-            return [];
+        if (self::$memo !== null && (time() - self::$memoAt) < self::DUREE_MEMO) {
+            return self::$memo;
         }
 
-        $cartes = [];
-        $lignes = explode("\n", $output);
-        $nomCarteActuelle = null;
-        $ipActuelle = null;
-        $masqueActuel = '255.255.255.0';
-        $passerelleActuelle = null;
-        $estIgnoree = false;
+        $passerelles = self::passerellesParCarte();
+        $cartes      = [];
 
-        foreach ($lignes as $ligne) {
-            $ligneTrim = trim($ligne);
-
-            // Début d'un bloc de carte
-            if (preg_match('/^(Carte |Ethernet adapter |Wireless LAN adapter )(.+):$/i', $ligneTrim, $m)) {
-                // Sauvegarde de la carte précédente si valide
-                if ($nomCarteActuelle && $ipActuelle && !$estIgnoree) {
-                    $cartes[] = [
-                        'nom'        => $nomCarteActuelle,
-                        'ip'         => $ipActuelle,
-                        'masque'     => $masqueActuel,
-                        'passerelle' => $passerelleActuelle,
-                    ];
-                }
-
-                $nomCarteActuelle   = trim($m[2]);
-                $ipActuelle         = null;
-                $masqueActuel       = '255.255.255.0';
-                $passerelleActuelle = null;
-                $estIgnoree         = (bool) preg_match(self::CARTES_IGNOREES, $nomCarteActuelle);
-                continue;
-            }
-
-            if ($estIgnoree || !$nomCarteActuelle) {
-                continue;
-            }
-
-            // Statut déconnecté
-            if (stripos($ligneTrim, 'Statut du média') !== false || stripos($ligneTrim, 'Media State') !== false) {
-                if (stripos($ligneTrim, 'déconnecté') !== false || stripos($ligneTrim, 'disconnected') !== false) {
-                    $ipActuelle = null; // Ignore les cartes avec câble débranché
-                }
-            }
-
-            // Adresse IPv4
-            if (preg_match('/(?:Adresse IPv4|IPv4 Address)[ .]*: ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})/i', $ligneTrim, $m)) {
-                $candidatIp = trim($m[1]);
-                if (self::valide($candidatIp)) {
-                    $ipActuelle = $candidatIp;
-                }
-            }
-
-            // Masque
-            if (preg_match('/(?:Masque de sous-r[eé]seau|Subnet Mask)[ .]*: ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})/i', $ligneTrim, $m)) {
-                $masqueActuel = trim($m[1]);
-            }
-
-            // Passerelle par défaut
-            if (preg_match('/(?:Passerelle par d[eé]faut|Default Gateway)[ .]*: ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})/i', $ligneTrim, $m)) {
-                $candidatGw = trim($m[1]);
-                if (self::valide($candidatGw)) {
-                    $passerelleActuelle = $candidatGw;
-                }
-            }
-        }
-
-        // Dernière carte du bloc
-        if ($nomCarteActuelle && $ipActuelle && !$estIgnoree) {
+        foreach (self::adressesBrutes() as $a) {
             $cartes[] = [
-                'nom'        => $nomCarteActuelle,
-                'ip'         => $ipActuelle,
-                'masque'     => $masqueActuel,
-                'passerelle' => $passerelleActuelle,
+                'nom'        => $a['interface'] !== '' ? $a['interface'] : 'Carte réseau',
+                'ip'         => $a['ip'],
+                'masque'     => $a['masque'],
+                'passerelle' => $passerelles[$a['ip']] ?? null,
             ];
         }
 
+        if (empty($cartes) && strtoupper(substr(PHP_OS, 0, 3)) === 'WIN') {
+            foreach (self::analyserIpconfigWindows() as $c) {
+                $c['passerelle'] = $c['passerelle'] ?? ($passerelles[$c['ip']] ?? null);
+                $cartes[]        = $c;
+            }
+        }
+
+        if (empty($cartes)) {
+            try {
+                foreach ((array) @gethostbynamel((string) gethostname()) as $ip) {
+                    if (self::valide((string) $ip)) {
+                        $cartes[] = ['nom' => 'Réseau', 'ip' => (string) $ip, 'masque' => null, 'passerelle' => $passerelles[$ip] ?? null];
+                    }
+                }
+            } catch (\Throwable) {}
+        }
+
+        self::$memo   = $cartes;
+        self::$memoAt = time();
+
         return $cartes;
     }
 
+    /** Adresses locales (ip, masque, interface) : utilisé par MikroTikService. */
+    public static function adresses(): array
+    {
+        return array_map(
+            fn (array $c) => ['ip' => $c['ip'], 'masque' => $c['masque'], 'interface' => $c['nom']],
+            self::interfaces()
+        );
+    }
+
+    public static function assainirUtf8(?string $str): string
+    {
+        if ($str === null || $str === '') return '';
+        $utf8 = mb_convert_encoding($str, 'UTF-8', 'UTF-8, CP850, Windows-1252, ISO-8859-1');
+        return iconv('UTF-8', 'UTF-8//IGNORE', $utf8) ?: preg_replace('/[^\x20-\x7E]/', '', $str);
+    }
+
+    /** Adresses + masques réels, sans passer par un programme externe. */
     private static function adressesBrutes(): array
     {
         $liste = [];
@@ -146,25 +113,113 @@ class ReseauService
                         $ip = (string) ($adresse['address'] ?? '');
                         if (!self::valide($ip) || isset($liste[$ip])) continue;
 
+                        $masque = (string) ($adresse['netmask'] ?? '');
+
                         $liste[$ip] = [
                             'ip'        => $ip,
-                            'interface' => (string) $nom,
-                            'masque'    => (string) ($adresse['netmask'] ?? '255.255.255.0'),
+                            'interface' => self::assainirUtf8((string) $nom),
+                            'masque'    => ip2long($masque) !== false ? $masque : null,
                         ];
                     }
                 }
             }
         } catch (\Throwable) {}
 
-        try {
-            foreach ((array) @gethostbynamel((string) gethostname()) as $ip) {
-                if (self::valide((string) $ip) && !isset($liste[$ip])) {
-                    $liste[$ip] = ['ip' => (string) $ip, 'interface' => 'Réseau', 'masque' => '255.255.255.0'];
+        return array_values($liste);
+    }
+
+    /**
+     * Routes par défaut actives : [ [passerelle, ip de la carte, métrique], … ].
+     * « route print » est numérique : « 0.0.0.0  0.0.0.0  <passerelle>  <ip carte>  <métrique> ».
+     */
+    private static function routesParDefaut(): array
+    {
+        $sortie = self::executer('route print -4 0.0.0.0');
+        if ($sortie === '') return [];
+
+        $routes = [];
+        if (preg_match_all(
+            '/^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d{1,3}(?:\.\d{1,3}){3})\s+(\d{1,3}(?:\.\d{1,3}){3})\s+(\d+)/m',
+            $sortie,
+            $m,
+            PREG_SET_ORDER
+        )) {
+            foreach ($m as $l) {
+                if (self::valide($l[1])) {
+                    $routes[] = ['gw' => $l[1], 'ip' => $l[2], 'metrique' => (int) $l[3]];
                 }
             }
-        } catch (\Throwable) {}
+        }
 
-        return array_values($liste);
+        return $routes;
+    }
+
+    /** @return array<string,string> ip de la carte => passerelle (métrique la plus basse) */
+    private static function passerellesParCarte(): array
+    {
+        $routes = self::routesParDefaut();
+        usort($routes, fn ($a, $b) => $a['metrique'] <=> $b['metrique']);
+
+        $res = [];
+        foreach ($routes as $r) {
+            $res[$r['ip']] ??= $r['gw'];
+        }
+
+        return $res;
+    }
+
+    private static function executer(string $commande): string
+    {
+        if (!function_exists('shell_exec')) return '';
+
+        $desactivees = array_map('trim', explode(',', (string) ini_get('disable_functions')));
+        if (in_array('shell_exec', $desactivees, true)) return '';
+
+        try {
+            return (string) @shell_exec($commande);
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    private static function analyserIpconfigWindows(): array
+    {
+        $output = self::executer('chcp 65001 >nul && ipconfig /all');
+        if ($output === '') $output = self::executer('ipconfig');
+        if ($output === '') return [];
+
+        $output = self::assainirUtf8($output);
+        $cartes = [];
+        $nom = $ip = $masque = $gw = null;
+        $ignoree = false;
+        $v4 = '([0-9]{1,3}(?:\.[0-9]{1,3}){3})';
+
+        $pousser = function () use (&$cartes, &$nom, &$ip, &$masque, &$gw, &$ignoree) {
+            if ($nom && $ip && !$ignoree) {
+                $cartes[] = ['nom' => self::assainirUtf8($nom), 'ip' => $ip, 'masque' => $masque, 'passerelle' => $gw];
+            }
+        };
+
+        foreach (explode("\n", $output) as $ligne) {
+            $l = trim($ligne);
+
+            if (preg_match('/^(?:Carte |Ethernet adapter |Wireless LAN adapter |Adaptateur )(.+?)\s*:$/iu', $l, $m)) {
+                $pousser();
+                $nom     = trim($m[1]);
+                $ip = $masque = $gw = null;
+                $ignoree = (bool) preg_match(self::CARTES_IGNOREES, $nom);
+                continue;
+            }
+
+            if ($ignoree || !$nom) continue;
+
+            if (preg_match('/IPv4[^:]*:\s*' . $v4 . '/i', $l, $m) && self::valide($m[1])) $ip = $m[1];
+            if (preg_match('/(?:Masque|Subnet Mask)[^:]*:\s*' . $v4 . '/i', $l, $m)) $masque = $m[1];
+            if (preg_match('/(?:Passerelle|Gateway)[^:]*:\s*' . $v4 . '/i', $l, $m) && self::valide($m[1])) $gw = $m[1];
+        }
+        $pousser();
+
+        return $cartes;
     }
 
     public static function toutes(): array
@@ -175,59 +230,53 @@ class ReseauService
                 $ips[] = $carte['ip'];
             }
         }
-        if (empty($ips)) {
-            $ips = array_column(self::adressesBrutes(), 'ip');
-        }
         return array_values(array_unique($ips));
     }
 
     /**
-     * Retourne toutes les adresses candidates pouvant être un routeur MikroTik.
-     * Inclut les vraies passerelles de CHAQUE carte active + les .1 et .254 des sous-réseaux.
+     * Adresses à tester pour retrouver le routeur. Aucun sous-réseau en dur : tout est dérivé des cartes réelles.
+     *  1. l'adresse déjà enregistrée par le gérant ;
+     *  2. les passerelles réelles de chaque carte ;
+     *  3. la 1re adresse du sous-réseau réel (masque réel : classe A, B, C ou autre) ;
+     *  4. la 1re adresse du /24 qui contient la carte (ex. PC en 128.0.1.x → 128.0.1.1, courant en classe B) ;
+     *  5. la passerelle par défaut du système.
      */
     public static function candidatsPasserelles(): array
     {
         $candidats = [];
+        $ajouter   = function (?string $ip, ?string $exclure = null) use (&$candidats) {
+            if ($ip !== null && $ip !== $exclure && self::valide($ip) && !in_array($ip, $candidats, true)) {
+                $candidats[] = $ip;
+            }
+        };
+
+        try {
+            $ajouter(CyberSetting::reseau('mikrotik_host'));
+        } catch (\Throwable) {}
 
         foreach (self::interfaces() as $carte) {
-            // 1. Passerelle réelle détectée sur la carte
-            if (!empty($carte['passerelle']) && self::valide($carte['passerelle'])) {
-                if (!in_array($carte['passerelle'], $candidats, true)) {
-                    $candidats[] = $carte['passerelle'];
-                }
+            $ajouter($carte['passerelle'] ?? null, $carte['ip']);
+
+            $ipLong = ip2long($carte['ip']);
+            if ($ipLong === false) continue;
+
+            $masqueLong = !empty($carte['masque']) ? ip2long($carte['masque']) : false;
+            if ($masqueLong !== false) {
+                $ajouter(long2ip(($ipLong & $masqueLong) + 1), $carte['ip']);
             }
 
-            // 2. Déduction classique .1 et .254
-            if (!empty($carte['ip'])) {
-                $parties = explode('.', $carte['ip']);
-                if (count($parties) === 4) {
-                    $base1   = "{$parties[0]}.{$parties[1]}.{$parties[2]}.1";
-                    $base254 = "{$parties[0]}.{$parties[1]}.{$parties[2]}.254";
-                    if (self::valide($base1) && !in_array($base1, $candidats, true)) {
-                        $candidats[] = $base1;
-                    }
-                    if (self::valide($base254) && !in_array($base254, $candidats, true)) {
-                        $candidats[] = $base254;
-                    }
-                }
-            }
+            $ajouter(long2ip(($ipLong & 0xFFFFFF00) + 1), $carte['ip']);
         }
 
-        $gwDefaut = self::passerelleParDefautSysteme();
-        if ($gwDefaut && self::valide($gwDefaut) && !in_array($gwDefaut, $candidats, true)) {
-            $candidats[] = $gwDefaut;
-        }
+        $ajouter(self::passerelleParDefautSysteme());
 
-        return array_values($candidats);
+        return $candidats;
     }
 
     public static function ipFaisantFaceA(string $hote, int $port = 8728, float $delai = 1.0): ?string
     {
-        if ($hote === '' || $port < 1 || $port > 65535) {
-            return null;
-        }
+        if ($hote === '' || $port < 1 || $port > 65535) return null;
 
-        // Test TCP rapide pour récupérer la socket locale
         $fp = @stream_socket_client("tcp://{$hote}:{$port}", $errno, $errstr, $delai);
         if ($fp) {
             $nom = (string) @stream_socket_get_name($fp, false);
@@ -235,14 +284,11 @@ class ReseauService
 
             $pos = strrpos($nom, ':');
             $ip  = $pos === false ? $nom : substr($nom, 0, $pos);
-            if (self::valide($ip)) {
-                return $ip;
-            }
+            if (self::valide($ip)) return $ip;
         }
 
-        // Si l'hôte est sur le même sous-réseau qu'une de nos cartes
         foreach (self::interfaces() as $carte) {
-            if (self::memeReseau($carte['ip'], $hote, $carte['masque'])) {
+            if (self::memeReseau($carte['ip'], $hote, $carte['masque'] ?? null)) {
                 return $carte['ip'];
             }
         }
@@ -252,7 +298,23 @@ class ReseauService
 
     public static function ipPrincipale(): ?string
     {
-        foreach (self::interfaces() as $carte) {
+        $cartes = self::interfaces();
+
+        // La carte qui est sur le même réseau que le routeur enregistré passe en premier
+        try {
+            $hoteRouteur = CyberSetting::reseau('mikrotik_host');
+        } catch (\Throwable) {
+            $hoteRouteur = null;
+        }
+        if ($hoteRouteur) {
+            foreach ($cartes as $carte) {
+                if (self::memeReseau($carte['ip'], $hoteRouteur, $carte['masque'] ?? null)) {
+                    return $carte['ip'];
+                }
+            }
+        }
+
+        foreach ($cartes as $carte) {
             if (!empty($carte['passerelle']) && self::valide($carte['ip'])) {
                 return $carte['ip'];
             }
@@ -264,22 +326,17 @@ class ReseauService
 
     public static function passerelleParDefautSysteme(): ?string
     {
-        try {
-            $output = @shell_exec('route print 0.0.0.0');
-            if ($output && preg_match('/0\.0\.0\.0\s+0\.0\.0\.0\s+([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})/', $output, $m)) {
-                $gw = trim($m[1]);
-                if (self::valide($gw)) return $gw;
-            }
-        } catch (\Throwable) {}
+        $routes = self::routesParDefaut();
+        if ($routes === []) return null;
 
-        return null;
+        usort($routes, fn ($a, $b) => $a['metrique'] <=> $b['metrique']);
+
+        return $routes[0]['gw'];
     }
 
-    public static function testerPort(string $ip, int $port = 8728, float $timeout = 0.6): bool
+    public static function testerPort(string $ip, int $port = 8728, float $timeout = 0.5): bool
     {
-        if (!self::valide($ip)) {
-            return false;
-        }
+        if (!self::valide($ip)) return false;
 
         $fp = @stream_socket_client("tcp://{$ip}:{$port}", $errno, $errstr, $timeout);
         if ($fp) {
@@ -291,28 +348,76 @@ class ReseauService
 
     public static function valide(string $ip): bool
     {
-        return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+        return (bool) filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
             && !str_starts_with($ip, '127.')
             && !str_starts_with($ip, '169.254.')
             && $ip !== '0.0.0.0';
     }
 
-    public static function memeReseau(string $ipA, string $ipB, ?string $masque = '255.255.255.0'): bool
+    /** Sans masque connu on ne devine rien : faux (jamais de /24 supposé). */
+    public static function memeReseau(string $ipA, string $ipB, ?string $masque = null): bool
     {
+        if ($masque === null || $masque === '') return false;
+
         $a = ip2long($ipA);
         $b = ip2long($ipB);
-        $m = ip2long($masque ?: '255.255.255.0');
+        $m = ip2long($masque);
 
         if ($a === false || $b === false || $m === false) return false;
 
         return ($a & $m) === ($b & $m);
     }
 
-    public static function urlsServeur(int $port): array
+    /**
+     * Adresses IPv4 de ce PC, de façon déterministe.
+     * @return string[]
+     */
+    public static function ordonnees(?string $enPremier = null): array
+    {
+        $ips = self::toutes();
+        if ($ips === []) {
+            return [];
+        }
+
+        $tete = null;
+        if ($enPremier !== null && in_array($enPremier, $ips, true)) {
+            $tete = $enPremier;
+        } else {
+            $principale = self::ipPrincipale();
+            if ($principale !== null && in_array($principale, $ips, true)) {
+                $tete = $principale;
+            }
+        }
+
+        if ($tete === null) {
+            return $ips;
+        }
+
+        return array_values(array_merge([$tete], array_filter($ips, fn (string $ip) => $ip !== $tete)));
+    }
+
+    public static function urlsServeur(int $port, ?string $enPremier = null): array
     {
         return array_map(
             fn (string $ip) => 'http://' . $ip . ($port === 80 ? '' : ':' . $port),
-            self::toutes()
+            self::ordonnees($enPremier)
         );
+    }
+
+    /** Utilisée par InstallationController et EnregistrementController. */
+    public static function urlServeur(?int $port = null): string
+    {
+        $requete = function_exists('request') ? request() : null;
+        $port = ($port !== null && $port > 0) ? $port : (int) ($requete?->getPort() ?: 80);
+        $hote = (string) ($requete?->getHost() ?? '');
+
+        $ip = null;
+        if ($hote !== '' && filter_var($hote, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && self::valide($hote)
+            && in_array($hote, self::toutes(), true)) {
+            $ip = $hote;
+        }
+        $ip ??= self::ipPrincipale() ?? ($hote !== '' ? $hote : '127.0.0.1');
+
+        return 'http://' . $ip . ($port === 80 ? '' : ':' . $port);
     }
 }

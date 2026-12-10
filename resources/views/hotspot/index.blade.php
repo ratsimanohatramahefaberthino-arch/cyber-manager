@@ -390,7 +390,7 @@
                 <div>
                     <label class="mb-1.5 block text-sm font-medium text-slate-700">Mot de passe</label>
                     <div class="flex gap-4 text-sm text-slate-600">
-                        <label class="inline-flex items-center gap-1.5"><input type="radio" name="mode" value="distinct" checked class="text-slate-900"> Différent du username</label>
+                         <label class="inline-flex items-center gap-1.5"><input type="radio" name="mode" value="distinct" checked class="text-slate-900"> Différent du username (chiffres)</label>
                         <label class="inline-flex items-center gap-1.5"><input type="radio" name="mode" value="identique" class="text-slate-900"> Identique au username</label>
                     </div>
                 </div>

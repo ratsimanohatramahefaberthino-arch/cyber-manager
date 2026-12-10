@@ -16,13 +16,18 @@ class WifiAlarmController extends Controller
     private const CLE_DUREE   = 'wifi_alarm_duration';
     private const CLE_TAILLE  = 'wifi_alarm_max_size';   // stocké en Mo (1 à 10)
 
-    private const DOSSIER = 'sounds';
+    /**
+     * Les sons personnalisés vivent dans storage/app/sons (ProgramData en production) :
+     * seul emplacement inscriptible par le service, conservé lors des mises à jour.
+     * Ils sont servis par la route wifi.alarme.son.lire (jamais depuis public/).
+     */
+    private const DOSSIER_STOCKAGE = 'app/sons';
 
     /**
      * Valeur stockée dans CLE_SOUND :
      *   ''                  → bip classique (synthétisé côté navigateur)
      *   'builtin:carillon'  → autre son intégré
-     *   'mon-son-2026.mp3'  → fichier présent dans public/sounds/
+     *   'mon-son-2026.mp3'  → fichier présent dans storage/app/sons/
      */
     private const PREFIXE_INTEGRE = 'builtin:';
 
@@ -36,6 +41,59 @@ class WifiAlarmController extends Controller
         'm4a' => 'm4a', 'mp4'  => 'm4a',
         'aac' => 'aac',
     ];
+
+    /** Type MIME imposé à la lecture (on ne fait jamais confiance au contenu du fichier). */
+    private const TYPES_MIME = [
+        'mp3' => 'audio/mpeg',
+        'wav' => 'audio/wav',
+        'ogg' => 'audio/ogg',
+        'm4a' => 'audio/mp4',
+        'aac' => 'audio/aac',
+    ];
+
+    // -----------------------------------------------------------------
+    // Stockage (aucun chemin en dur : tout dérive de storage_path())
+    // -----------------------------------------------------------------
+
+    private static function dossierSons(): string
+    {
+        return storage_path(self::DOSSIER_STOCKAGE);
+    }
+
+    /** Dossier des sons, créé au besoin. Renvoie null s'il est inutilisable. */
+    private static function dossierSonsPret(): ?string
+    {
+        $dossier = self::dossierSons();
+
+        if (!is_dir($dossier) && !@mkdir($dossier, 0775, true) && !is_dir($dossier)) {
+            Log::error('Sons d\'alarme : dossier de stockage inutilisable', ['dossier' => $dossier]);
+            return null;
+        }
+
+        if (!is_writable($dossier)) {
+            Log::error('Sons d\'alarme : dossier de stockage non inscriptible', ['dossier' => $dossier]);
+            return null;
+        }
+
+        return $dossier;
+    }
+
+    /** Nom de fichier sûr (aucun séparateur, extension autorisée) : bloque toute traversée de dossier. */
+    private static function nomValide(string $nom): bool
+    {
+        return (bool) preg_match('/^[A-Za-z0-9_\-]{1,100}\.(mp3|wav|ogg|m4a|aac)$/', $nom);
+    }
+
+    private static function cheminSon(string $nom): string
+    {
+        return self::dossierSons() . DIRECTORY_SEPARATOR . $nom;
+    }
+
+    /** URL relative (sans hôte ni port) ; pas d'extension dans le chemin, donc jamais traitée comme fichier statique. */
+    private static function urlSon(string $nom): string
+    {
+        return route('wifi.alarme.son.lire', ['nom' => $nom], false);
+    }
 
     // -----------------------------------------------------------------
     // Lecture des réglages (partagée avec WifiController)
@@ -65,11 +123,9 @@ class WifiAlarmController extends Controller
                 $integre = $id;
             }
         } elseif ($valeur !== '') {
-            // Sécurité : on vérifie que le fichier personnalisé existe réellement sur le disque
-            if (is_file(public_path(self::DOSSIER . '/' . $valeur))) {
+            // Sécurité : le fichier personnalisé doit exister réellement
+            if (self::nomValide($valeur) && is_file(self::cheminSon($valeur))) {
                 $fichier = $valeur;
-            } else {
-                $integre = 'bip-classique';
             }
         }
 
@@ -79,7 +135,7 @@ class WifiAlarmController extends Controller
             'duree_secondes' => max(0, min(600, (int) Parametre::get(self::CLE_DUREE, '0'))),
             'taille_max_mo'  => self::tailleMaxMo(),
             'son_nom'        => $fichier,
-            'son_url'        => $fichier ? '/' . self::DOSSIER . '/' . rawurlencode($fichier) : null,
+            'son_url'        => $fichier ? self::urlSon($fichier) : null,
             'son_builtin'    => $integre,
         ];
     }
@@ -112,6 +168,24 @@ class WifiAlarmController extends Controller
         return response()->json(['ok' => true]);
     }
 
+    /** Lecture d'un son personnalisé (accepte les requêtes Range : l'avance rapide du lecteur fonctionne). */
+    public function lire(Request $request)
+    {
+        $nom = (string) $request->query('nom', '');
+
+        if (!self::nomValide($nom) || !is_file(self::cheminSon($nom))) {
+            abort(404);
+        }
+
+        $ext = strtolower(pathinfo($nom, PATHINFO_EXTENSION));
+
+        return response()->file(self::cheminSon($nom), [
+            'Content-Type'           => self::TYPES_MIME[$ext] ?? 'application/octet-stream',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control'          => 'private, max-age=86400',   // le nom contient la date : un fichier ne change jamais
+        ]);
+    }
+
     public function uploader(Request $request): JsonResponse
     {
         try {
@@ -140,16 +214,14 @@ class WifiAlarmController extends Controller
                 return response()->json(['ok' => false, 'message' => $message], 422);
             }
 
-            // Vérification de la taille maximale
-            $tailleOctets = $fichier->getSize();
-            if ($tailleOctets > ($tailleMaxMo * 1024 * 1024)) {
+            if ($fichier->getSize() > ($tailleMaxMo * 1024 * 1024)) {
                 return response()->json([
                     'ok' => false,
                     'message' => "Le fichier dépasse la taille maximale de {$tailleMaxMo} Mo.",
                 ], 422);
             }
 
-            // Résolution de l'extension de manière tolérante et sécurisée
+            // Résolution tolérante de l'extension : contenu détecté, sinon extension d'origine
             $extClient = strtolower($fichier->getClientOriginalExtension());
             $guessExt  = null;
             try {
@@ -170,22 +242,24 @@ class WifiAlarmController extends Controller
             $base = mb_substr($base, 0, 60);
             $nom  = $base . '-' . now()->format('YmdHis') . '-' . Str::lower(Str::random(4)) . '.' . $ext;
 
-            $dossierStockage = public_path(self::DOSSIER);
-            if (!is_dir($dossierStockage)) {
-                if (!@mkdir($dossierStockage, 0755, true) && !is_dir($dossierStockage)) {
-                    return response()->json([
-                        'ok' => false,
-                        'message' => 'Impossible d\'accéder au dossier de stockage des sons.',
-                    ], 500);
-                }
+            $dossier = self::dossierSonsPret();
+            if ($dossier === null) {
+                return response()->json([
+                    'ok' => false,
+                    'message' => 'Impossible d\'accéder au dossier de stockage des sons. Le détail est dans le journal du serveur.',
+                ], 500);
             }
 
-            $fichier->move($dossierStockage, $nom);
+            $fichier->move($dossier, $nom);
+
+            if (!is_file(self::cheminSon($nom))) {
+                throw new \RuntimeException('Le fichier n\'a pas été écrit sur le disque.');
+            }
 
             return response()->json([
                 'ok'  => true,
                 'nom' => $nom,
-                'url' => '/' . self::DOSSIER . '/' . rawurlencode($nom),
+                'url' => self::urlSon($nom),
             ]);
         } catch (\Throwable $e) {
             Log::error('WifiAlarmController::uploader — ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
@@ -214,7 +288,7 @@ class WifiAlarmController extends Controller
             return response()->json(['ok' => true]);
         }
 
-        if (!$this->extensionAutorisee($nom) || !is_file(public_path(self::DOSSIER . '/' . $nom))) {
+        if (!self::nomValide($nom) || !is_file(self::cheminSon($nom))) {
             return response()->json(['ok' => false, 'message' => 'Fichier introuvable sur le serveur.'], 404);
         }
 
@@ -228,11 +302,11 @@ class WifiAlarmController extends Controller
         $data = $request->validate(['nom' => ['required', 'string', 'max:255']]);
         $nom  = basename($data['nom']);
 
-        if (!$this->extensionAutorisee($nom)) {
+        if (!self::nomValide($nom)) {
             return response()->json(['ok' => false, 'message' => 'Fichier non autorisé.'], 422);
         }
 
-        $chemin = public_path(self::DOSSIER . '/' . $nom);
+        $chemin = self::cheminSon($nom);
         if (is_file($chemin)) {
             @unlink($chemin);
         }
@@ -244,7 +318,7 @@ class WifiAlarmController extends Controller
         return response()->json(['ok' => true]);
     }
 
-    /** Réinitialise les réglages (ne touche PAS aux fichiers de public/sounds/). */
+    /** Réinitialise les réglages (ne touche PAS aux fichiers de storage/app/sons/). */
     public function reinitialiser(): JsonResponse
     {
         Parametre::set(self::CLE_ENABLED, '1');
@@ -258,25 +332,18 @@ class WifiAlarmController extends Controller
 
     // -----------------------------------------------------------------
 
-    private function extensionAutorisee(string $nom): bool
-    {
-        $ext = strtolower(pathinfo($nom, PATHINFO_EXTENSION));
-
-        return in_array($ext, array_unique(array_values(self::EXTENSIONS)), true);
-    }
-
     private function listerSonsUploades(): array
     {
-        $dossier = public_path(self::DOSSIER);
+        $dossier = self::dossierSons();
         if (!is_dir($dossier)) return [];
 
         $sons = [];
         foreach (scandir($dossier) ?: [] as $f) {
-            if (!is_file($dossier . '/' . $f) || !$this->extensionAutorisee($f)) continue;
+            if (!self::nomValide($f) || !is_file(self::cheminSon($f))) continue;
 
             $sons[] = [
                 'nom' => $f,
-                'url' => '/' . self::DOSSIER . '/' . rawurlencode($f),
+                'url' => self::urlSon($f),
             ];
         }
 

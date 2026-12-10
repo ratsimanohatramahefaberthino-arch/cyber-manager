@@ -1,0 +1,1063 @@
+# FICHIERS POUR VALIDATION FINALE DU LANCEUR DE WORKERS
+
+--- START OF FILE: cyber-manager-server\CyberManager.Server.Host\ChildProcessManager.cs ---
+using System.Diagnostics;
+using System.Text;
+using CyberManager.Server.Common;
+using CyberManager.Server.Common.Ipc;
+
+namespace CyberManager.Server.Host;
+
+internal enum PhaseEnfant
+{
+    Arrete,
+    EnCours,
+    Temporisation,
+    EnPanne
+}
+
+internal sealed class ProcessusEnfant
+{
+    public required string Nom { get; init; }
+    public required string Type { get; init; }
+    public required string FichierJournal { get; init; }
+    public int? Port { get; init; }
+    public required Func<ProcessStartInfo> Fabrique { get; init; }
+
+    public Process? Processus { get; set; }
+    public PhaseEnfant Phase { get; set; } = PhaseEnfant.Arrete;
+    public int Echecs { get; set; }
+    public int Redemarrages { get; set; }
+    public DateTime? DebutUtc { get; set; }
+    public DateTime ProchainEssaiUtc { get; set; }
+    public string? Message { get; set; }
+
+    public bool Vivant
+    {
+        get
+        {
+            try { return Processus != null && !Processus.HasExited; }
+            catch { return false; }
+        }
+    }
+
+    public int? Pid
+    {
+        get
+        {
+            try { return Processus?.Id; }
+            catch { return null; }
+        }
+    }
+}
+
+/// <summary>
+/// Lance et supervise Caddy, les workers php-cgi, schedule:work et cyber:decouverte :
+/// sans fenêtre, rattachés au Job Object, relancés avec temporisation croissante.
+/// Après N échecs consécutifs (démarrage immédiat raté, ou plantages en moins de 60 s) : EN_PANNE, plus de relance.
+/// Un php-cgi qui se termine proprement après PHP_FCGI_MAX_REQUESTS requêtes (durée de vie ≥ 60 s) est simplement relancé.
+/// </summary>
+internal sealed class ChildProcessManager
+{
+    private static readonly UTF8Encoding Utf8 = new(false);
+    private static readonly TimeSpan VieStable = TimeSpan.FromSeconds(60);
+
+    private readonly JobObject _job;
+    private readonly object _verrou = new();
+    private readonly List<ProcessusEnfant> _enfants = new();
+    private bool _actif;
+
+    public int RedemarragesMax { get; set; } = 8;
+
+    public ChildProcessManager(JobObject job)
+    {
+        _job = job;
+    }
+
+    // ------------------------------------------------------------------
+    // Configuration (d'après ports.json)
+    // ------------------------------------------------------------------
+
+    /// <summary>Ordre de démarrage : workers → Caddy → planificateur → découverte (arrêt dans l'ordre inverse).</summary>
+    public void Configurer(PortsJson ports)
+    {
+        lock (_verrou)
+        {
+            _enfants.Clear();
+
+            var envWorkers = ports.EnvWorkers();
+            var phpCgi = string.IsNullOrWhiteSpace(ports.PhpCgi) ? Chemins.PhpCgi : ports.PhpCgi!;
+            var phpCli = string.IsNullOrWhiteSpace(ports.PhpCli) ? Chemins.PhpCli : ports.PhpCli!;
+            var caddy = string.IsNullOrWhiteSpace(ports.Caddy) ? Chemins.Caddy : ports.Caddy!;
+            var caddyfile = string.IsNullOrWhiteSpace(ports.Caddyfile) ? Chemins.Caddyfile : ports.Caddyfile!;
+            var racine = string.IsNullOrWhiteSpace(ports.RacinePublique) ? Path.Combine(Chemins.App, "public") : ports.RacinePublique!;
+
+            foreach (var w in ports.Workers)
+            {
+                var exe = string.IsNullOrWhiteSpace(w.Commande[0]) ? phpCgi : w.Commande[0];
+                var args = w.Commande.Skip(1).ToList();
+                var port = w.Port;
+
+                _enfants.Add(new ProcessusEnfant
+                {
+                    Nom = $"php-cgi:{port}",
+                    Type = TypeProcessus.Worker,
+                    FichierJournal = "php-cgi",
+                    Port = port,
+                    Fabrique = () => Info(exe, args, racine, envWorkers)
+                });
+            }
+
+            _enfants.Add(new ProcessusEnfant
+            {
+                Nom = "caddy",
+                Type = TypeProcessus.Caddy,
+                FichierJournal = "caddy",
+                Port = ports.HttpPort,
+                Fabrique = () => Info(caddy, new[] { "run", "--config", caddyfile, "--adapter", "caddyfile" }, Chemins.Runtime, null)
+            });
+
+            _enfants.Add(new ProcessusEnfant
+            {
+                Nom = "schedule:work",
+                Type = TypeProcessus.Planificateur,
+                FichierJournal = "planificateur",
+                Fabrique = () => Info(phpCli, new[] { "artisan", "schedule:work" }, Chemins.App, null)
+            });
+
+            var argsDecouverte = ports.Decouverte.Arguments.Count > 0
+                ? ports.Decouverte.Arguments.ToList()
+                : new List<string> { "artisan", "cyber:decouverte", $"--http-port={ports.HttpPort}", $"--udp-port={ports.Decouverte.UdpPort}" };
+
+            _enfants.Add(new ProcessusEnfant
+            {
+                Nom = "cyber:decouverte",
+                Type = TypeProcessus.Decouverte,
+                FichierJournal = "decouverte",
+                Port = ports.Decouverte.UdpPort > 0 ? ports.Decouverte.UdpPort : null,
+                Fabrique = () => Info(phpCli, argsDecouverte, Chemins.App, null)
+            });
+        }
+    }
+
+    private static ProcessStartInfo Info(string exe, IEnumerable<string> arguments, string dossier, IDictionary<string, string>? supplement)
+    {
+        if (!File.Exists(exe))
+        {
+            throw new FileNotFoundException($"Programme introuvable : {exe}");
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe,
+            WorkingDirectory = Directory.Exists(dossier) ? dossier : Chemins.App,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Utf8,
+            StandardErrorEncoding = Utf8
+        };
+
+        foreach (var a in arguments)
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        EnvironnementPhp.Appliquer(psi, supplement);
+        return psi;
+    }
+
+    // ------------------------------------------------------------------
+    // Démarrage / arrêt
+    // ------------------------------------------------------------------
+
+    public void DemarrerTous()
+    {
+        lock (_verrou)
+        {
+            _actif = true;
+            foreach (var e in _enfants)
+            {
+                e.Echecs = 0;
+                e.Redemarrages = 0;
+                Lancer(e);
+            }
+        }
+    }
+
+    /// <summary>Arrêt dans l'ordre inverse du démarrage. Plus aucune relance ensuite.</summary>
+    public void ArreterTous()
+    {
+        lock (_verrou)
+        {
+            _actif = false;
+
+            for (var i = _enfants.Count - 1; i >= 0; i--)
+            {
+                var e = _enfants[i];
+                if (e.Processus != null)
+                {
+                    Journal.Ecrire($"Arrêt : {e.Nom}");
+                }
+
+                Tuer(e);
+                e.Phase = PhaseEnfant.Arrete;
+            }
+        }
+    }
+
+    private void Lancer(ProcessusEnfant e)
+    {
+        try
+        {
+            var psi = e.Fabrique();
+            var p = new Process { StartInfo = psi };
+
+            p.OutputDataReceived += (_, a) => JournalEnfant.Ecrire(e.FichierJournal, e.Nom, a.Data);
+            p.ErrorDataReceived += (_, a) => JournalEnfant.Ecrire(e.FichierJournal, e.Nom, a.Data == null ? null : "[err] " + a.Data);
+
+            p.Start();
+
+            try
+            {
+                _job.Assigner(p);
+            }
+            catch (Exception ex)
+            {
+                Journal.Ecrire($"ATTENTION : {e.Nom} non rattaché au Job Object : {ex.Message}");
+            }
+
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+
+            e.Processus = p;
+            e.Phase = PhaseEnfant.EnCours;
+            e.DebutUtc = DateTime.UtcNow;
+            e.Message = null;
+
+            Journal.Ecrire($"Lancé : {e.Nom} (PID {p.Id})");
+        }
+        catch (Exception ex)
+        {
+            Journal.Ecrire($"Lancement impossible de {e.Nom} : {ex.Message}");
+            Echec(e, "Lancement impossible : " + ex.Message, TimeSpan.Zero);
+        }
+    }
+
+    private void Echec(ProcessusEnfant e, string message, TimeSpan vie)
+    {
+        e.Message = message;
+
+        int delaiSecondes;
+        if (vie >= VieStable)
+        {
+            e.Echecs = 0;          // longue vie : arrêt « normal » (recyclage php-cgi) ou plantage isolé
+            delaiSecondes = 0;
+        }
+        else
+        {
+            e.Echecs++;
+            delaiSecondes = Temporisation(e.Echecs);
+        }
+
+        if (e.Echecs >= RedemarragesMax)
+        {
+            e.Phase = PhaseEnfant.EnPanne;
+            Journal.Ecrire($"{e.Nom} : {e.Echecs} échecs consécutifs, abandon des relances (EN_PANNE). Dernier message : {message}");
+            return;
+        }
+
+        e.Phase = PhaseEnfant.Temporisation;
+        e.ProchainEssaiUtc = DateTime.UtcNow.AddSeconds(delaiSecondes);
+        if (delaiSecondes > 0)
+        {
+            Journal.Ecrire($"{e.Nom} : nouvel essai dans {delaiSecondes} s (échec {e.Echecs}/{RedemarragesMax}).");
+        }
+    }
+
+    /// <summary>0, 1, 2, 4, 8, 16, 30, 30... secondes.</summary>
+    private static int Temporisation(int echecs) => echecs <= 0 ? 0 : Math.Min(30, 1 << Math.Min(echecs - 1, 5));
+
+    private static void Tuer(ProcessusEnfant e)
+    {
+        var p = e.Processus;
+        if (p == null) return;
+
+        try
+        {
+            if (!p.HasExited)
+            {
+                p.Kill(true);
+                p.WaitForExit(3000);
+            }
+        }
+        catch
+        {
+            // déjà terminé
+        }
+
+        try { p.Dispose(); } catch { }
+        e.Processus = null;
+    }
+
+    // ------------------------------------------------------------------
+    // Supervision (appelée toutes les secondes)
+    // ------------------------------------------------------------------
+
+    public void Surveiller()
+    {
+        lock (_verrou)
+        {
+            if (!_actif) return;
+
+            foreach (var e in _enfants)
+            {
+                if (e.Phase == PhaseEnfant.EnCours && !e.Vivant)
+                {
+                    int? code = null;
+                    try { code = e.Processus?.ExitCode; } catch { }
+
+                    var vie = e.DebutUtc.HasValue ? DateTime.UtcNow - e.DebutUtc.Value : TimeSpan.Zero;
+
+                    try { e.Processus?.Dispose(); } catch { }
+                    e.Processus = null;
+
+                    Journal.Ecrire($"Arrêt inattendu de {e.Nom} (code {(code?.ToString() ?? "?")}) après {vie.TotalSeconds:F0} s.");
+                    Echec(e, $"Arrêté (code {(code?.ToString() ?? "?")})", vie);
+                }
+                else if (e.Phase == PhaseEnfant.Temporisation && DateTime.UtcNow >= e.ProchainEssaiUtc)
+                {
+                    e.Redemarrages++;
+                    Lancer(e);
+                }
+            }
+        }
+    }
+
+    /// <summary>Redémarrage voulu (santé dégradée) : n'est pas compté comme un échec.</summary>
+    public void Redemarrer(string type, string raison)
+    {
+        lock (_verrou)
+        {
+            if (!_actif) return;
+
+            foreach (var e in _enfants.Where(x => x.Type == type && x.Phase == PhaseEnfant.EnCours))
+            {
+                Journal.Ecrire($"Redémarrage de {e.Nom} : {raison}");
+                Tuer(e);
+                e.Phase = PhaseEnfant.Temporisation;
+                e.ProchainEssaiUtc = DateTime.UtcNow;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Interrogation
+    // ------------------------------------------------------------------
+
+/// <summary>Seul un arrêt complet de Caddy ou de tous les PHP constitue une panne critique.</summary>
+    public string? PanneCritique()
+    {
+        lock (_verrou)
+        {
+            var caddy = _enfants.FirstOrDefault(e => e.Type == TypeProcessus.Caddy && e.Phase == PhaseEnfant.EnPanne);
+            if (caddy != null) return $"Le serveur web (Caddy) ne démarre plus : {caddy.Message}";
+
+            var workers = _enfants.Where(e => e.Type == TypeProcessus.Worker).ToList();
+            if (workers.Count > 0 && workers.All(w => w.Phase == PhaseEnfant.EnPanne))
+            {
+                return "Tous les processus PHP sont en panne.";
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>Anomalies non fatales (le planificateur ou la découverte ne bloquent pas les encaissements).</summary>
+    public List<string> Degradations()
+    {
+        lock (_verrou)
+        {
+            var liste = new List<string>();
+
+            var plan = _enfants.FirstOrDefault(e => e.Type == TypeProcessus.Planificateur && e.Phase == PhaseEnfant.EnPanne);
+            if (plan != null)
+            {
+                liste.Add("Le planificateur d'arrière-plan redémarre.");
+            }
+
+            var workers = _enfants.Where(e => e.Type == TypeProcessus.Worker).ToList();
+            var manquants = workers.Count(w => w.Phase != PhaseEnfant.EnCours);
+            if (manquants > 0)
+            {
+                liste.Add($"{manquants} processus PHP sur {workers.Count} indisponible(s).");
+            }
+
+            var caddy = _enfants.FirstOrDefault(e => e.Type == TypeProcessus.Caddy);
+            if (caddy != null && caddy.Phase != PhaseEnfant.EnCours && caddy.Phase != PhaseEnfant.EnPanne)
+            {
+                liste.Add("Le serveur web redémarre.");
+            }
+
+            var decouverte = _enfants.FirstOrDefault(e => e.Type == TypeProcessus.Decouverte);
+            if (decouverte != null && decouverte.Phase != PhaseEnfant.EnCours)
+            {
+                liste.Add("La découverte réseau est inactive.");
+            }
+
+            return liste;
+        }
+    }
+
+    /// <summary>Secondes écoulées depuis le lancement du premier enfant de ce type (0 s'il ne tourne pas).</summary>
+    public double SecondesDepuisLancement(string type)
+    {
+        lock (_verrou)
+        {
+            var e = _enfants.FirstOrDefault(x => x.Type == type && x.Phase == PhaseEnfant.EnCours && x.DebutUtc.HasValue);
+            return e == null ? 0 : (DateTime.UtcNow - e.DebutUtc!.Value).TotalSeconds;
+        }
+    }
+
+    public List<ProcessusStatut> Instantane()
+    {
+        lock (_verrou)
+        {
+            return _enfants.Select(e => new ProcessusStatut
+            {
+                Type = e.Type,
+                Nom = e.Nom,
+                Port = e.Port,
+                Pid = e.Vivant ? e.Pid : null,
+                Vivant = e.Vivant,
+                Phase = e.Phase switch
+                {
+                    PhaseEnfant.EnCours => PhaseProcessus.EnCours,
+                    PhaseEnfant.Temporisation => PhaseProcessus.Temporisation,
+                    PhaseEnfant.EnPanne => PhaseProcessus.EnPanne,
+                    _ => PhaseProcessus.Arrete
+                },
+                Redemarrages = e.Redemarrages,
+                Detail = e.Message
+            }).ToList();
+        }
+    }
+}
+--- END OF FILE: cyber-manager-server\CyberManager.Server.Host\ChildProcessManager.cs ---
+
+--- START OF FILE: cyber-manager-server\CyberManager.Server.Host\ProcessRunner.cs ---
+using System.Diagnostics;
+using System.Text;
+using CyberManager.Server.Common;
+
+namespace CyberManager.Server.Host;
+
+internal sealed record ResultatProcessus(int Code, string Sortie, string Erreur, bool DelaiDepasse)
+{
+    public bool Ok => Code == 0 && !DelaiDepasse;
+
+    public string Extrait(int max = 400)
+    {
+        if (DelaiDepasse) return "délai dépassé";
+
+        var texte = (Erreur.Trim().Length > 0 ? Erreur : Sortie).Trim();
+        return texte.Length <= max ? texte : texte[..max] + "…";
+    }
+}
+
+/// <summary>Lance des commandes courtes (artisan, w32tm...) sans fenêtre, avec délai maximal. Les processus rejoignent le Job Object.</summary>
+internal sealed class ProcessRunner
+{
+    private static readonly UTF8Encoding Utf8 = new(false);
+    private readonly JobObject _job;
+
+    public ProcessRunner(JobObject job)
+    {
+        _job = job;
+    }
+
+    public async Task<ResultatProcessus> ExecuterAsync(
+        string exe,
+        IEnumerable<string> arguments,
+        TimeSpan delai,
+        CancellationToken ct,
+        string? dossier = null,
+        bool environnementPhp = true)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe,
+            WorkingDirectory = dossier ?? Chemins.App,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Utf8,
+            StandardErrorEncoding = Utf8
+        };
+
+        foreach (var a in arguments)
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        if (environnementPhp)
+        {
+            EnvironnementPhp.Appliquer(psi);
+        }
+
+        using var processus = new Process { StartInfo = psi };
+
+        try
+        {
+            processus.Start();
+        }
+        catch (Exception ex)
+        {
+            return new ResultatProcessus(-1, "", $"Lancement impossible ({exe}) : {ex.Message}", false);
+        }
+
+        try
+        {
+            _job.Assigner(processus);
+        }
+        catch (Exception ex)
+        {
+            Journal.Ecrire($"ATTENTION : processus {Path.GetFileName(exe)} non rattaché au Job Object : {ex.Message}");
+        }
+
+        var lectureSortie = processus.StandardOutput.ReadToEndAsync();
+        var lectureErreur = processus.StandardError.ReadToEndAsync();
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(delai);
+
+        var delaiDepasse = false;
+        try
+        {
+            await processus.WaitForExitAsync(cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            delaiDepasse = !ct.IsCancellationRequested;
+            try { processus.Kill(true); } catch { }
+
+            if (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+        }
+
+        // Laisse un court instant pour vider les flux, sans jamais rester bloqué
+        await Task.WhenAny(Task.WhenAll(lectureSortie, lectureErreur), Task.Delay(3000, CancellationToken.None));
+
+        var sortie = lectureSortie.IsCompletedSuccessfully ? lectureSortie.Result : "";
+        var erreur = lectureErreur.IsCompletedSuccessfully ? lectureErreur.Result : "";
+
+        int code;
+        try { code = delaiDepasse ? -2 : processus.ExitCode; }
+        catch { code = -1; }
+
+        return new ResultatProcessus(code, sortie, erreur, delaiDepasse);
+    }
+
+    /// <summary>php.exe artisan &lt;arguments&gt; (variables d'environnement §2.2.3 appliquées).</summary>
+    public Task<ResultatProcessus> ArtisanAsync(TimeSpan delai, CancellationToken ct, params string[] arguments)
+    {
+        var liste = new List<string> { "artisan" };
+        liste.AddRange(arguments);
+
+        return ExecuterAsync(Chemins.PhpCli, liste, delai, ct);
+    }
+}
+--- END OF FILE: cyber-manager-server\CyberManager.Server.Host\ProcessRunner.cs ---
+
+--- START OF FILE: cyber-manager-server\CyberManager.Server.Host\SupervisorWorker.cs ---
+using System.Diagnostics;
+using CyberManager.Server.Common;
+using CyberManager.Server.Common.Ipc;
+using Microsoft.Extensions.Hosting;
+
+namespace CyberManager.Server.Host;
+
+/// <summary>
+/// CyberManagerServerService : séquence de démarrage ultra-rapide et tolérante aux pannes puis supervision.
+/// </summary>
+internal sealed class SupervisorWorker : BackgroundService, IControleServeur
+{
+    private enum Phase { Initiale, Demarrage, EnService, Arrete, EchecRetentable, Bloque }
+    private enum Issue { Ok, Retentable, Bloque }
+
+    private const int TentativesMax = 3;
+    private static readonly TimeSpan DelaiRetentative = TimeSpan.FromSeconds(15);
+
+    private readonly JobObject _job;
+    private readonly ProcessRunner _runner;
+    private readonly ClockGuard _horloge;
+    private readonly DatabaseGuard _base;
+    private readonly ChildProcessManager _enfants;
+    private readonly HealthMonitor _sante;
+    private readonly EtatSuperviseur _etat;
+    private readonly PipeServer _pipe;
+    private readonly IHostApplicationLifetime _vie;
+
+    private readonly SemaphoreSlim _operation = new(1, 1);
+    private readonly SemaphoreSlim _sauvegarde = new(1, 1);
+
+    private volatile Phase _phase = Phase.Initiale;
+    private ServeurConfig _config = new();
+    private CancellationToken _arret;
+    private Mutex? _mutex;
+    private bool _possedeInstance;
+    private int _tentatives;
+    private DateTime _prochaineTentativeUtc = DateTime.MaxValue;
+
+    public SupervisorWorker(
+        JobObject job,
+        ProcessRunner runner,
+        ClockGuard horloge,
+        DatabaseGuard baseGuard,
+        ChildProcessManager enfants,
+        HealthMonitor sante,
+        EtatSuperviseur etat,
+        PipeServer pipe,
+        IHostApplicationLifetime vie)
+    {
+        _job = job;
+        _runner = runner;
+        _horloge = horloge;
+        _base = baseGuard;
+        _enfants = enfants;
+        _sante = sante;
+        _etat = etat;
+        _pipe = pipe;
+        _vie = vie;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        _arret = stoppingToken;
+        Journal.AfficherConsole = Environment.UserInteractive;
+        Journal.Ecrire($">>> Service {Constantes.NomService} {Constantes.VersionHote} démarré.");
+
+        // Nettoyage immédiat des processus fantômes pour libérer les ports
+        NettoyerProcessusOrphelins();
+
+        var arretPropre = true;
+
+        try
+        {
+            if (!AcquerirMutex())
+            {
+                Journal.Ecrire("Une autre instance du service est déjà active : arrêt.");
+                _vie.StopApplication();
+                return;
+            }
+
+            _possedeInstance = true;
+            Chemins.AssurerDossiers();
+
+            _config = ServeurConfig.Charger(Chemins.ServeurJson, out var erreurConfig);
+            if (erreurConfig != null) Journal.Ecrire(erreurConfig);
+            _enfants.RedemarragesMax = _config.RedemarragesMax;
+
+            _pipe.Controle = this;
+            _pipe.Demarrer(stoppingToken);
+
+            await _operation.WaitAsync(stoppingToken);
+            try
+            {
+                await DemarrerInterneAsync(stoppingToken);
+            }
+            finally
+            {
+                _operation.Release();
+            }
+
+            await BoucleAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Journal.Ecrire($">>> ERREUR FATALE : {ex}");
+            _etat.Fixer(EtatServeur.EnPanne, "Erreur fatale : " + ex.Message);
+            arretPropre = false;
+            throw;
+        }
+        finally
+        {
+            await ArretFinalAsync(arretPropre);
+        }
+    }
+
+    /// <summary>Tue immédiatement tout caddy.exe ou php-cgi.exe orphelin d'une ancienne session.</summary>
+    private static void NettoyerProcessusOrphelins()
+    {
+        foreach (var nom in new[] { "caddy", "php-cgi" })
+        {
+            try
+            {
+                foreach (var p in Process.GetProcessesByName(nom))
+                {
+                    try { p.Kill(); p.WaitForExit(1000); } catch { } finally { p.Dispose(); }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private bool AcquerirMutex()
+    {
+        try
+        {
+            _mutex = new Mutex(false, Constantes.NomMutex);
+            try { return _mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { return true; }
+        }
+        catch { return false; }
+    }
+
+    private async Task ArretFinalAsync(bool propre)
+    {
+        if (!_possedeInstance) return;
+
+        try { await ArreterInterneAsync(propre); } catch { }
+        await _pipe.ArreterAsync();
+        Journal.Ecrire(">>> Service arrêté.");
+    }
+
+    private async Task BoucleAsync(CancellationToken ct)
+    {
+        var prochaineSante = DateTime.UtcNow.AddSeconds(_config.IntervalleSanteSecondes);
+
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(1000, ct);
+
+            if (_phase == Phase.EnService)
+            {
+                if (!await _operation.WaitAsync(0, ct)) continue;
+                try
+                {
+                    if (_phase != Phase.EnService) continue;
+                    _enfants.Surveiller();
+
+                    if (DateTime.UtcNow >= prochaineSante)
+                    {
+                        prochaineSante = DateTime.UtcNow.AddSeconds(_config.IntervalleSanteSecondes);
+                        await CycleSanteAsync(ct);
+                    }
+                }
+                finally { _operation.Release(); }
+            }
+            else if (_phase == Phase.EchecRetentable && DateTime.UtcNow >= _prochaineTentativeUtc)
+            {
+                await _operation.WaitAsync(ct);
+                try
+                {
+                    if (_phase == Phase.EchecRetentable) await DemarrerInterneAsync(ct);
+                }
+                finally { _operation.Release(); }
+            }
+        }
+    }
+
+    private async Task CycleSanteAsync(CancellationToken ct)
+    {
+        var ports = _etat.Ports;
+        if (ports == null) return;
+
+        var evaluation = await _sante.ExecuterCycleAsync(ports.HttpPort, _config, ct);
+        _etat.AppliquerEvaluation(evaluation);
+        _etat.SessionsEnCours = _base.CompterSessionsEnCours();
+    }
+
+    private async Task DemarrerInterneAsync(CancellationToken ct)
+    {
+        _phase = Phase.Demarrage;
+        _etat.ReinitialiserPourDemarrage();
+        _sante.Reinitialiser();
+        _etat.Fixer(EtatServeur.Demarrage, "Démarrage en cours…");
+
+        NettoyerProcessusOrphelins();
+
+        Issue issue;
+        try
+        {
+            issue = await SequenceAsync(ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            Journal.Ecrire($"Erreur démarrage : {ex}");
+            _etat.Fixer(EtatServeur.EnPanne, ex.Message);
+            issue = Issue.Retentable;
+        }
+
+        switch (issue)
+        {
+            case Issue.Ok:
+                _phase = Phase.EnService;
+                _tentatives = 0;
+                break;
+            default:
+                _enfants.ArreterTous();
+                _tentatives++;
+                _phase = Phase.EchecRetentable;
+                _prochaineTentativeUtc = DateTime.UtcNow + DelaiRetentative;
+                break;
+        }
+    }
+
+    private async Task<Issue> SequenceAsync(CancellationToken ct)
+    {
+        // 1. Horloge (démarrage immédiat sans latence réseau)
+        await _horloge.AttendreAsync(5, ct);
+
+        // 2. Contrôle intégrité base
+        var resultatBase = _base.Controler();
+        if (!resultatBase.Ok)
+        {
+            _etat.BaseOk = false;
+            _etat.Fixer(EtatServeur.BaseARestaurer, "La base de données est endommagée. Restaurez une sauvegarde.");
+            return Issue.Bloque;
+        }
+
+        // 3. Mise à jour de version éventuelle
+        var erreurMaj = await MettreAJourAsync(ct);
+        if (erreurMaj != null)
+        {
+            _etat.Fixer(EtatServeur.EnPanne, erreurMaj);
+            return Issue.Bloque;
+        }
+
+        // 4. Détection de coupure non bloquante
+        var flag = FlagArretPropre.Lire();
+        try { await _runner.ArtisanAsync(TimeSpan.FromSeconds(5), ct, "serveur:arret-propre", flag == true ? "1" : "0"); } catch { }
+
+        try
+        {
+            var rDemarrage = await _runner.ArtisanAsync(TimeSpan.FromSeconds(15), ct, "serveur:demarrage", "--json");
+            if (rDemarrage.Ok)
+            {
+                var bilan = JsonUtil.LireDernierObjet<DemarrageBilan>(rDemarrage.Sortie);
+                _etat.Demarrage = bilan;
+            }
+        }
+        catch (Exception ex)
+        {
+            Journal.Ecrire("Avertissement serveur:demarrage : " + ex.Message);
+        }
+
+        FlagArretPropre.Ecrire(false);
+
+        // 5. Préparation Caddy et PHP (nettoyage préalable des ports)
+        NettoyerProcessusOrphelins();
+        var preparation = await _runner.ArtisanAsync(TimeSpan.FromSeconds(30), ct, "serveur:preparer", "--json");
+        var bilanPrep = JsonUtil.LireDernierObjet<PreparationBilan>(preparation.Sortie);
+
+        var ports = bilanPrep?.Etat ?? LecteurPorts.Lire(Chemins.PortsJson);
+        if (ports == null || !LecteurPorts.Valider(ports, out var raison))
+        {
+            _etat.Fixer(EtatServeur.EnPanne, "Configuration des ports impossible.");
+            return Issue.Retentable;
+        }
+
+        _etat.Ports = ports;
+
+        // 6. Lancement des processus sans fenêtre
+        _enfants.Configurer(ports);
+        _enfants.DemarrerTous();
+
+        // 7. Contrôle de santé
+        var sante = await _sante.AttendreAsync(ports.HttpPort, TimeSpan.FromSeconds(30), _enfants.Surveiller, ct);
+        _etat.ServeurDemarreUtc = DateTime.UtcNow;
+
+        if (sante.Ok)
+        {
+            await CycleSanteAsync(ct);
+            _etat.SessionsEnCours = _base.CompterSessionsEnCours();
+        }
+
+        return Issue.Ok;
+    }
+
+    private async Task<string?> MettreAJourAsync(CancellationToken ct)
+    {
+        var cible = Chemins.LireVersionApplication() ?? Constantes.VersionHote;
+        string? installee = null;
+        try { if (File.Exists(Chemins.VersionInstallee)) installee = File.ReadAllText(Chemins.VersionInstallee).Trim(); } catch { }
+
+        if (installee == cible) return null;
+
+        try
+        {
+            foreach (var f in Directory.GetFiles(Chemins.Cache, "*.php")) File.Delete(f);
+        }
+        catch { }
+
+        await _runner.ArtisanAsync(TimeSpan.FromMinutes(2), ct, "migrate", "--force");
+        try
+        {
+            Directory.CreateDirectory(Chemins.Etat);
+            File.WriteAllText(Chemins.VersionInstallee, cible);
+        }
+        catch { }
+
+        return null;
+    }
+
+    private async Task ArreterInterneAsync(bool propre)
+    {
+        _phase = Phase.Arrete;
+        _enfants.ArreterTous();
+        FlagArretPropre.Ecrire(propre);
+        NettoyerProcessusOrphelins();
+    }
+
+    public async Task<ResultatAction> DemarrerAsync()
+    {
+        if (_phase == Phase.EnService) return new ResultatAction(true, "DEJA_EN_COURS", "Le serveur est déjà en marche.");
+        if (!await _operation.WaitAsync(TimeSpan.FromSeconds(5))) return new ResultatAction(false, CodesErreur.OperationEnCours, "Opération en cours.");
+
+        try
+        {
+            await DemarrerInterneAsync(_arret);
+            return _phase == Phase.EnService ? new ResultatAction(true, "OK", "Serveur démarré.") : new ResultatAction(false, CodesErreur.Echec, _etat.Message);
+        }
+        finally { _operation.Release(); }
+    }
+
+    public async Task<ResultatAction> ArreterAsync()
+    {
+        if (!await _operation.WaitAsync(TimeSpan.FromSeconds(5))) return new ResultatAction(false, CodesErreur.OperationEnCours, "Opération en cours.");
+        try
+        {
+            await ArreterInterneAsync(true);
+            _etat.Fixer(EtatServeur.Arrete, "Serveur arrêté.");
+            return new ResultatAction(true, "OK", "Serveur arrêté.");
+        }
+        finally { _operation.Release(); }
+    }
+
+    public async Task<ResultatAction> RedemarrerAsync()
+    {
+        if (!await _operation.WaitAsync(TimeSpan.FromSeconds(5))) return new ResultatAction(false, CodesErreur.OperationEnCours, "Opération en cours.");
+        try
+        {
+            await ArreterInterneAsync(true);
+            await DemarrerInterneAsync(_arret);
+            return _phase == Phase.EnService ? new ResultatAction(true, "OK", "Serveur redémarré.") : new ResultatAction(false, CodesErreur.Echec, _etat.Message);
+        }
+        finally { _operation.Release(); }
+    }
+
+    public async Task<ResultatAction> SauvegarderAsync()
+    {
+        if (!await _sauvegarde.WaitAsync(0)) return new ResultatAction(false, CodesErreur.OperationEnCours, "Sauvegarde en cours.");
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            var r = await _runner.ArtisanAsync(TimeSpan.FromMinutes(3), cts.Token, "serveur:sauvegarder");
+            return r.Ok ? new ResultatAction(true, "OK", "Sauvegarde réussie.") : new ResultatAction(false, CodesErreur.Echec, r.Extrait());
+        }
+        finally { _sauvegarde.Release(); }
+    }
+
+    public async Task<ResultatAction> CodeInstallationAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(_config.CodeInstallation))
+            return new ResultatAction(true, "OK", "Code trouvé", _config.CodeInstallation);
+
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var r = await _runner.ArtisanAsync(TimeSpan.FromSeconds(5), cts.Token, "cyber:code-installation");
+            if (r.Ok && !string.IsNullOrWhiteSpace(r.Sortie))
+                return new ResultatAction(true, "OK", "Code trouvé", r.Sortie.Trim());
+        }
+        catch { }
+
+        return new ResultatAction(false, CodesErreur.CodeIntrouvable, "Aucun code configuré.");
+    }
+}
+--- END OF FILE: cyber-manager-server\CyberManager.Server.Host\SupervisorWorker.cs ---
+
+--- START OF FILE: cyber-manager\app\Services\Moteur\Processus.php ---
+<?php
+
+namespace App\Services\Moteur;
+
+/**
+ * Lance un programme externe (caddy.exe, php-cgi.exe) avec un délai maximal.
+ *
+ * Les sorties passent par des fichiers temporaires : sous Windows, les tubes de proc_open ne peuvent pas
+ * être lus sans bloquer, ce qui empêcherait de respecter le délai.
+ */
+final class Processus
+{
+    /**
+     * @param string[] $commande Programme puis arguments (aucun shell n'est utilisé : pas de problème d'espaces ni de guillemets)
+     * @return array{code:?int, sortie:string, erreur:string, delai_depasse:bool}
+     */
+    public static function executer(array $commande, int $delaiSecondes = 15): array
+    {
+        $fichierSortie = tempnam(sys_get_temp_dir(), 'cmo');
+        $fichierErreur = tempnam(sys_get_temp_dir(), 'cme');
+
+        if ($fichierSortie === false || $fichierErreur === false) {
+            return ['code' => null, 'sortie' => '', 'erreur' => 'Impossible de créer un fichier temporaire.', 'delai_depasse' => false];
+        }
+
+        try {
+            $descripteurs = [
+                0 => ['pipe', 'r'],
+                1 => ['file', $fichierSortie, 'w'],
+                2 => ['file', $fichierErreur, 'w'],
+            ];
+
+            $pipes   = [];
+            $process = @proc_open($commande, $descripteurs, $pipes, null, null, ['bypass_shell' => true]);
+            if (!is_resource($process)) {
+                return ['code' => null, 'sortie' => '', 'erreur' => 'Impossible de lancer : ' . ($commande[0] ?? '?'), 'delai_depasse' => false];
+            }
+
+            if (isset($pipes[0]) && is_resource($pipes[0])) {
+                fclose($pipes[0]);
+            }
+
+            $limite  = microtime(true) + max(1, $delaiSecondes);
+            $depasse = false;
+            $code    = null;
+
+            while (true) {
+                $statut = proc_get_status($process);
+                if (!$statut['running']) {
+                    $code = (int) $statut['exitcode'];   // valable uniquement au premier appel qui voit la fin
+                    break;
+                }
+                if (microtime(true) > $limite) {
+                    $depasse = true;
+                    proc_terminate($process);
+                    break;
+                }
+                usleep(50000);
+            }
+
+            proc_close($process);
+
+            return [
+                'code'          => $depasse ? null : $code,
+                'sortie'        => (string) @file_get_contents($fichierSortie),
+                'erreur'        => (string) @file_get_contents($fichierErreur),
+                'delai_depasse' => $depasse,
+            ];
+        } finally {
+            @unlink($fichierSortie);
+            @unlink($fichierErreur);
+        }
+    }
+}
+--- END OF FILE: cyber-manager\app\Services\Moteur\Processus.php ---
+

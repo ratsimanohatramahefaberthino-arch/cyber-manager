@@ -14,6 +14,7 @@ class ServeurPulse extends Command
 
     public function handle(ResilienceService $resilience): int
     {
+        \App\Services\SanteService::battement();
         try {
             $resilience->pulse();
         } catch (\Throwable $e) {

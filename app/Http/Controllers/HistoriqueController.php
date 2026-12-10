@@ -37,9 +37,10 @@ class HistoriqueController extends Controller
             ->selectRaw('COUNT(*) as n, COALESCE(SUM(montant_total), 0) as ca, COALESCE(SUM(duree_consommee), 0) as duree')
             ->first();
 
+        // Règle 1 & 3 : Tri sécurisé compatible SQLite et MySQL
         $sessions = (clone $base)
             ->with('poste:id,nom_poste')
-            ->orderByDesc(DB::raw('COALESCE(date_heure_fin_reelle, date_heure_debut)'))
+            ->orderByRaw('COALESCE(date_heure_fin_reelle, date_heure_debut) DESC')
             ->orderByDesc('id')
             ->paginate(20)
             ->withQueryString()
@@ -51,9 +52,9 @@ class HistoriqueController extends Controller
             'filtres'  => $filtres,
             'modes'    => self::MODES,
             'totaux'   => [
-                'sessions' => (int) $t->n,
-                'ca'       => (int) $t->ca,
-                'duree'    => $this->fmtDuree((int) $t->duree),
+                'sessions' => (int) ($t->n ?? 0),
+                'ca'       => (int) ($t->ca ?? 0),
+                'duree'    => $this->fmtDuree((int) ($t->duree ?? 0)),
             ],
         ]);
     }
@@ -106,14 +107,14 @@ class HistoriqueController extends Controller
 
         if (filled($du) || filled($au)) {
             $periode = 'personnalise';
-            $debut   = filled($du) ? Carbon::parse($du, $tz)->startOfDay()->setTimezone('UTC') : null;
-            $fin     = filled($au) ? Carbon::parse($au, $tz)->endOfDay()->setTimezone('UTC') : null;
+            $debut   = filled($du) ? Carbon::parse($du, $tz)->startOfDay()->setTimezone('UTC')->format('Y-m-d H:i:s') : null;
+            $fin     = filled($au) ? Carbon::parse($au, $tz)->endOfDay()->setTimezone('UTC')->format('Y-m-d H:i:s') : null;
         } else {
             $now = Carbon::now($tz);
             [$debut, $fin] = match ($periode) {
-                'aujourdhui' => [$now->copy()->startOfDay()->setTimezone('UTC'), $now->copy()->endOfDay()->setTimezone('UTC')],
-                'semaine'    => [$now->copy()->startOfWeek()->setTimezone('UTC'), $now->copy()->endOfWeek()->setTimezone('UTC')],
-                'mois'       => [$now->copy()->startOfMonth()->setTimezone('UTC'), $now->copy()->endOfMonth()->setTimezone('UTC')],
+                'aujourdhui' => [$now->copy()->startOfDay()->setTimezone('UTC')->format('Y-m-d H:i:s'), $now->copy()->endOfDay()->setTimezone('UTC')->format('Y-m-d H:i:s')],
+                'semaine'    => [$now->copy()->startOfWeek()->setTimezone('UTC')->format('Y-m-d H:i:s'), $now->copy()->endOfWeek()->setTimezone('UTC')->format('Y-m-d H:i:s')],
+                'mois'       => [$now->copy()->startOfMonth()->setTimezone('UTC')->format('Y-m-d H:i:s'), $now->copy()->endOfMonth()->setTimezone('UTC')->format('Y-m-d H:i:s')],
                 default      => [null, null],
             };
         }
@@ -136,13 +137,17 @@ class HistoriqueController extends Controller
             ->where('etat', 'terminee')
             ->where('type_session', '!=', 'wifi');
 
-        $dateRef = DB::raw('COALESCE(date_heure_fin_reelle, date_heure_debut)');
-
-        if ($f['debut']) $q->where($dateRef, '>=', $f['debut']);
-        if ($f['fin'])   $q->where($dateRef, '<=', $f['fin']);
-        if ($f['poste_id']) $q->where('poste_id', $f['poste_id']);
+        // Règle 1 & 3 : Syntaxe whereRaw explicite 100% compatible SQLite et MySQL
+        if ($f['debut']) {
+            $q->whereRaw('COALESCE(date_heure_fin_reelle, date_heure_debut) >= ?', [$f['debut']]);
+        }
+        if ($f['fin']) {
+            $q->whereRaw('COALESCE(date_heure_fin_reelle, date_heure_debut) <= ?', [$f['fin']]);
+        }
+        if ($f['poste_id']) {
+            $q->where('poste_id', $f['poste_id']);
+        }
         if ($f['mode']) {
-            // Anciennes sessions sans mode = forfait (valeur par défaut de la colonne)
             $f['mode'] === 'forfait'
                 ? $q->where(fn ($w) => $w->where('mode_facturation', 'forfait')->orWhereNull('mode_facturation'))
                 : $q->where('mode_facturation', $f['mode']);
