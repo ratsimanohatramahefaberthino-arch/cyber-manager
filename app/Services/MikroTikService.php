@@ -8,7 +8,8 @@ use RuntimeException;
 
 class MikroTikService
 {
-    public const COMMENTAIRE_WG = 'Cyber Manager - Portail Captif';
+    public const COMMENTAIRE_WG      = 'Cyber Manager - Portail Captif';
+    public const COMMENTAIRE_SERVEUR = 'Cyber Manager - Serveur';
     private const TAILLE_MAX_REDIRECTION = 3900;
 
     private ?MikrotikConnection $connection = null;
@@ -641,6 +642,93 @@ class MikroTikService
         return null;
     }
 
+    public function macLocaleVersRouteur(): ?string
+    {
+        $ipLocale = $this->detecterIpLocaleVersRouteur();
+
+        return ReseauService::macPourIp($ipLocale);
+    }
+
+    /**
+     * Garantit que ce PC serveur est autorisé (bypassed) dans le HotSpot du routeur lié,
+     * sans écraser une règle manuelle déjà fonctionnelle.
+     *
+     * @return array{ok:bool, statut:string, mac:?string, message:string}
+     */
+    public function assurerBypassServeur(?string $mac = null): array
+    {
+        $this->exigerVerrouIdentite();
+
+        $mac = ReseauService::normaliserMac($mac ?: $this->macLocaleVersRouteur());
+        if ($mac === null) {
+            return [
+                'ok'      => false,
+                'statut'  => 'mac_introuvable',
+                'mac'     => null,
+                'message' => 'Adresse MAC locale de ce serveur introuvable (bypass HotSpot non vérifié).',
+            ];
+        }
+
+        return $this->enSession(function () use ($mac) {
+            $hotspots = $this->query('/ip/hotspot/print');
+            if ($hotspots === []) {
+                return [
+                    'ok'      => true,
+                    'statut'  => 'sans_hotspot',
+                    'mac'     => $mac,
+                    'message' => "Aucun serveur HotSpot actif sur le routeur (MAC {$mac} non bloquée).",
+                ];
+            }
+
+            $liens = $this->queryFiltered('/ip/hotspot/ip-binding/print', ['mac-address' => $mac]);
+
+            foreach ($liens as $l) {
+                $estBypass = ($l['type'] ?? '') === 'bypassed';
+                $estActif  = ($l['disabled'] ?? 'false') !== 'true';
+                if ($estBypass && $estActif) {
+                    return [
+                        'ok'      => true,
+                        'statut'  => 'deja_autorise',
+                        'mac'     => $mac,
+                        'message' => "Serveur déjà autorisé dans le HotSpot (MAC {$mac}).",
+                    ];
+                }
+            }
+
+            $reutilise = false;
+            foreach ($liens as $l) {
+                if (!isset($l['.id'])) continue;
+                $comment = (string) ($l['comment'] ?? '');
+                if (str_starts_with($comment, 'Cyber Manager')) {
+                    $this->queryWithId('/ip/hotspot/ip-binding/set', $l['.id'], [
+                        'type'     => 'bypassed',
+                        'disabled' => 'no',
+                        'comment'  => self::COMMENTAIRE_SERVEUR,
+                    ]);
+                    $reutilise = true;
+                    break;
+                }
+            }
+
+            if (!$reutilise) {
+                $this->query('/ip/hotspot/ip-binding/add', [
+                    'mac-address' => $mac,
+                    'type'        => 'bypassed',
+                    'comment'     => self::COMMENTAIRE_SERVEUR,
+                ]);
+            }
+
+            $this->retirerHotes($mac);
+
+            return [
+                'ok'      => true,
+                'statut'  => $reutilise ? 'reactive' : 'ajoute',
+                'mac'     => $mac,
+                'message' => "Serveur ajouté automatiquement en bypass HotSpot (MAC {$mac}).",
+            ];
+        });
+    }
+
     private function memeReseau(string $ipLocale, string $ipDistante, ?string $masque): bool
     {
         return ReseauService::memeReseau($ipLocale, $ipDistante, $masque);
@@ -704,6 +792,12 @@ class MikroTikService
             if (!$connecte) {
                 return;
             }
+
+            $executer('Autorisation de ce serveur (bypass HotSpot)', false, function () {
+                $b = $this->assurerBypassServeur();
+
+                return $b['message'];
+            });
 
             $executer('Nettoyage des anciennes règles', false, function () {
                 $this->nettoyerReglesObsoletesPortail();

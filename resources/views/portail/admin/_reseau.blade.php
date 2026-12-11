@@ -1,27 +1,27 @@
 <div x-show="tab === 'reseau'" x-cloak class="space-y-6" role="tabpanel">
 
-    {{-- CARTE 1 : ACCÈS ROUTEUR MIKROTIK --}}
+    {{-- CARTE 1 : ASSISTANT DE LIAISON NON DESTRUCTIF + ACCÈS ROUTEUR --}}
     <x-portail.carte titre="Liaison avec le routeur MikroTik" aide="Permet à Cyber Manager de piloter le Wi-Fi, couper les connexions expirées et rediriger les clients." icone="key">
         <div class="space-y-4">
 
-            {{-- Bloc de détection intelligente Zéro Terminal --}}
+            {{-- Assistant de détection non destructif (Zéro Terminal) --}}
             <div class="rounded-xl border border-violet-200 bg-violet-50/80 p-4 text-xs text-slate-800 space-y-3 dark:border-violet-900/50 dark:bg-violet-950/30 dark:text-violet-200">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <p class="font-bold text-violet-950 dark:text-violet-100 text-sm flex items-center gap-1.5">
                         <x-icone nom="wifi" class="h-4 w-4 text-violet-600" />
-                        Détection automatique de votre équipement
+                        Assistant de détection (lecture seule)
                     </p>
                     <button type="button" @click="scannerRouteur()" :disabled="detectionEnCours"
                             class="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 font-bold text-white shadow hover:bg-violet-700 disabled:opacity-50">
                         <span x-bind:class="detectionEnCours ? 'animate-spin inline-block' : 'inline-block'">
                             <x-icone nom="refresh" class="h-3.5 w-3.5" />
                         </span>
-                        <span x-text="detectionEnCours ? 'Scan en cours...' : '🔍 Détecter et tester mon routeur'"></span>
+                        <span x-text="detectionEnCours ? 'Scan en cours...' : '🔍 Détecter les routeurs'"></span>
                     </button>
                 </div>
 
                 <p class="leading-relaxed">
-                    Cyber Manager analyse toutes vos cartes physiques (câble Ethernet et Wi-Fi) et vérifie l'accès à l'API MikroTik (port 8728).
+                    Analyse toutes vos cartes réseau actives sans rien modifier ni enregistrer automatiquement. Vous choisissez ensuite le bon boîtier.
                 </p>
 
                 <div x-show="detectionMessage" x-cloak
@@ -35,6 +35,88 @@
                     <span x-text="detectionMessage"></span>
                 </div>
 
+                {{-- Liste des routeurs / passerelles détectés --}}
+                <template x-if="routeursDetectes.length > 0">
+                    <div class="space-y-2 pt-2 border-t border-violet-200/60 dark:border-violet-900/40">
+                        <p class="font-semibold text-slate-800 dark:text-slate-200">Équipements détectés sur vos réseaux :</p>
+
+                        <div class="space-y-2">
+                            <template x-for="(r, idx) in routeursDetectes" :key="r.ip + '-' + idx">
+                                <div class="rounded-lg border bg-white p-3 shadow-2xs dark:bg-slate-900"
+                                     :class="{
+                                        'border-emerald-300': r.statut === 'api_ouvert',
+                                        'border-amber-300': r.statut === 'hotspot_bloque',
+                                        'border-slate-200 dark:border-slate-800': r.statut !== 'api_ouvert' && r.statut !== 'hotspot_bloque'
+                                     }">
+                                    <div class="flex flex-wrap items-start justify-between gap-2">
+                                        <div class="space-y-1 min-w-0">
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <span class="font-mono text-sm font-bold text-slate-900 dark:text-white" x-text="r.ip"></span>
+
+                                                <span class="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                                                      :class="{
+                                                        'bg-emerald-100 text-emerald-800': r.statut === 'api_ouvert',
+                                                        'bg-amber-100 text-amber-900': r.statut === 'hotspot_bloque',
+                                                        'bg-rose-100 text-rose-800': r.statut === 'api_ferme',
+                                                        'bg-slate-100 text-slate-600': r.statut === 'injoignable'
+                                                      }"
+                                                      x-text="r.libelle"></span>
+
+                                                <span x-show="r.est_actuel" class="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
+                                                    Configuré actuellement
+                                                </span>
+                                            </div>
+
+                                            <p class="text-[11px] text-slate-600 dark:text-slate-400" x-text="r.message"></p>
+
+                                            <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 font-mono">
+                                                <span x-show="r.carte" x-text="'Carte : ' + r.carte"></span>
+                                                <span x-show="r.ip_locale" x-text="'IP ce PC : ' + r.ip_locale"></span>
+                                                <span x-show="r.mac_locale" x-text="'MAC ce PC : ' + r.mac_locale"></span>
+                                            </div>
+                                        </div>
+
+                                        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                                            <button type="button"
+                                                    x-show="r.statut === 'api_ouvert'"
+                                                    @click="choisirRouteur(r)"
+                                                    class="rounded-lg bg-violet-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-violet-700">
+                                                Choisir ce routeur
+                                            </button>
+
+                                            <button type="button"
+                                                    x-show="r.statut !== 'api_ouvert' && r.statut !== 'injoignable'"
+                                                    @click="choisirRouteur(r)"
+                                                    class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
+                                                Sélectionner quand même
+                                            </button>
+
+                                            <button type="button"
+                                                    x-show="r.statut === 'hotspot_bloque' && r.mac_locale"
+                                                    @click="cmCopy(r.mac_locale)"
+                                                    class="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100">
+                                                Copier la MAC
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {{-- Aide claire si le HotSpot du routeur bloque ce serveur --}}
+                                    <div x-show="r.statut === 'hotspot_bloque'" x-cloak
+                                         class="mt-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2 text-[11px] text-amber-950 space-y-1">
+                                        <p class="font-bold">Pourquoi l'API est bloquée ?</p>
+                                        <p>
+                                            Ce serveur (<span class="font-mono font-bold" x-text="r.mac_locale || 'MAC inconnue'"></span>) est connecté derrière le HotSpot sans être autorisé.
+                                            Pour autoriser le tout premier contact :
+                                        </p>
+                                        <p>• <strong>Option A :</strong> dans Winbox (<span class="font-mono">IP → Hotspot → IP Bindings → +</span>), ajoutez la MAC <span class="font-mono font-bold" x-text="r.mac_locale || 'de ce PC'"></span> en <span class="font-mono">type: bypassed</span>.</p>
+                                        <p>• <strong>Option B :</strong> ouvrez une session Wi-Fi/portail une fois sur ce PC (ou branchez ce PC sur un port hors HotSpot) : dès le 1er accès API, Cyber Manager enregistrera lui-même ce bypass définitivement.</p>
+                                    </div>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+                </template>
+
                 {{-- Liste dynamique des cartes physiques détectées --}}
                 <template x-if="interfaces.length > 0">
                     <div class="mt-2 space-y-1.5 pt-2 border-t border-violet-200/60 dark:border-violet-900/40">
@@ -45,6 +127,7 @@
                                     <div class="min-w-0 pr-2">
                                         <div class="font-bold truncate text-slate-800 dark:text-slate-200" x-text="c.nom"></div>
                                         <div class="text-slate-500 font-mono" x-text="'IP : ' + c.ip"></div>
+                                        <div class="text-slate-500 font-mono" x-show="c.mac" x-text="'MAC : ' + c.mac"></div>
                                         <div class="text-slate-500 font-mono" x-text="c.passerelle ? ('Passerelle : ' + c.passerelle) : 'Sans passerelle'"></div>
                                     </div>
                                     <template x-if="c.passerelle">
@@ -72,7 +155,7 @@
                     <input id="mt-host" type="text" name="mikrotik_host"
                            value="{{ old('mikrotik_host', $routeurConfig['host']) }}"
                            placeholder="Ex : 192.168.88.1 ou 128.0.1.1" inputmode="decimal" autocomplete="off" class="{{ $champ }} font-mono">
-                    <p class="mt-1 text-[11px] text-slate-500">Renseignez l'IP de votre boîtier ou cliquez sur « Détecter mon routeur ».</p>
+                    <p class="mt-1 text-[11px] text-slate-500">Choisissez un équipement détecté ci-dessus ou saisissez son IP.</p>
                 </div>
                 <div>
                     <label for="mt-port" class="{{ $label }}">Port API RouterOS</label>
@@ -104,7 +187,7 @@
                 </div>
             </div>
 
-            {{-- VERROU D'IDENTITÉ MATÉRIEL (Règle 2 & 4) --}}
+            {{-- VERROU D'IDENTITÉ MATÉRIEL + AUTO-BYPASS (Règle 2 & 4) --}}
             <div class="rounded-xl border p-4 text-xs space-y-3 transition"
                  :class="verrou.actif
                     ? 'border-emerald-200 bg-emerald-50/70 text-slate-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-slate-200'
@@ -116,17 +199,17 @@
                             <span x-text="verrou.actif ? 'Routeur verrouillé par empreinte matérielle' : 'Identité matérielle non encore verrouillée'"></span>
                         </p>
                         <p class="mt-0.5 text-[11px] opacity-85" x-show="verrou.actif">
-                            Cyber Manager refuse automatiquement toute écriture si un autre boîtier (ex. routeur voisin/production) répond à cette adresse.
+                            Cyber Manager refuse automatiquement toute écriture si un autre boîtier répond à cette adresse, et maintient l'autorisation HotSpot de ce serveur.
                         </p>
                         <p class="mt-0.5 text-[11px] opacity-85" x-show="!verrou.actif">
-                            Vérifiez et verrouillez le routeur ci-dessous pour activer la synchronisation des vouchers, du Wi-Fi et du portail captif.
+                            Cliquez sur « Tester et verrouiller ce routeur » pour vérifier l'équipement, activer le verrou matériel et autoriser automatiquement ce serveur dans le HotSpot.
                         </p>
                     </div>
 
                     <div class="flex flex-wrap items-center gap-2">
                         <button type="button" @click="testerEtVerrouiller(false)" :disabled="verrouEnCours"
                                 class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 font-bold text-white shadow-xs hover:bg-slate-800 disabled:opacity-50 dark:bg-violet-600 dark:hover:bg-violet-700">
-                            <span x-text="verrouEnCours ? 'Vérification…' : (verrou.actif ? 'Re-vérifier le routeur' : 'Tester et verrouiller ce routeur')"></span>
+                            <span x-text="verrouEnCours ? 'Vérification…' : (verrou.actif ? 'Re-vérifier et maintenir le bypass' : 'Tester et verrouiller ce routeur')"></span>
                         </button>
 
                         <button type="button" x-show="verrou.actif" x-cloak @click="deverrouillerRouteur()" :disabled="verrouEnCours"
@@ -158,7 +241,7 @@
                     </div>
                 </template>
 
-                {{-- Retour du test / conflit d'identité --}}
+                {{-- Retour du test / bypass / conflit d'identité --}}
                 <div x-show="verrouMessage" x-cloak
                      :class="{
                         'border-emerald-300 bg-white text-emerald-800': verrouStatut === 'succes',

@@ -55,6 +55,7 @@ document.addEventListener('alpine:init', () => {
         tarif: init.tarif,
         port: init.port,
         interfaces: init.interfaces || [],
+        routeursDetectes: [],
         verrou: init.verrou || { actif: false },
         verrouEnCours: false,
         verrouMessage: '',
@@ -110,38 +111,53 @@ document.addEventListener('alpine:init', () => {
 
         async scannerRouteur() {
             this.detectionEnCours = true;
-            this.detectionMessage = 'Scan des cartes réseau en cours...';
+            this.detectionMessage = 'Scan des cartes réseau en cours (lecture seule)...';
             this.detectionStatut = 'info';
 
             try {
-                const res = await window.cmFetch("{{ route('portail.admin.detecter') }}");
+                const portSaisi = Number(document.getElementById('mt-port')?.value || 8728) || 8728;
+                const res = await window.cmFetch("{{ route('portail.admin.detecter') }}?port=" + encodeURIComponent(portSaisi));
                 const data = await res.json();
 
                 if (data.interfaces && data.interfaces.length > 0) {
                     this.interfaces = data.interfaces;
                 }
+                this.routeursDetectes = Array.isArray(data.routeurs) ? data.routeurs : [];
 
-                if (data.succes && data.passerelle) {
-                    const hostInput = document.getElementById('mt-host');
-                    const portInput = document.getElementById('mt-port');
-                    const userInput = document.getElementById('mt-user');
-
-                    if (hostInput) hostInput.value = data.passerelle;
-                    if (portInput && !portInput.value) portInput.value = '8728';
-                    if (userInput && !userInput.value) userInput.value = 'admin';
-
-                    this.detectionStatut = data.port_api_ouvert ? 'succes' : 'avertissement';
-                    this.detectionMessage = data.message;
-                } else {
-                    this.detectionStatut = 'avertissement';
-                    this.detectionMessage = data.message || 'Aucun routeur détecté automatiquement. Choisissez votre passerelle ci-dessous.';
+                const hostInput = document.getElementById('mt-host');
+                // Pré-remplit uniquement si le champ IP est encore vide ET qu'un seul routeur API est ouvert
+                if (hostInput && !hostInput.value.trim() && data.nb_ouverts === 1 && data.passerelle) {
+                    hostInput.value = data.passerelle;
                 }
+
+                if (data.succes) {
+                    this.detectionStatut = data.nb_ouverts > 1 ? 'avertissement' : 'succes';
+                } else {
+                    this.detectionStatut = data.nb_bloques > 0 ? 'avertissement' : 'erreur';
+                }
+                this.detectionMessage = data.message || 'Scan terminé.';
             } catch (e) {
                 this.detectionStatut = 'erreur';
                 this.detectionMessage = 'Erreur lors du scan réseau.';
             } finally {
                 this.detectionEnCours = false;
             }
+        },
+
+        choisirRouteur(r) {
+            const hostInput = document.getElementById('mt-host');
+            const portInput = document.getElementById('mt-port');
+            const userInput = document.getElementById('mt-user');
+
+            if (hostInput && r?.ip) hostInput.value = r.ip;
+            if (portInput && r?.port) portInput.value = r.port;
+            if (userInput && !userInput.value.trim()) userInput.value = 'admin';
+
+            this.verrouMessage = '';
+            this.verrouConflit = false;
+            window.dispatchEvent(new CustomEvent('cm-toast', {
+                detail: { ok: true, message: 'Routeur ' + r.ip + ' sélectionné. Cliquez sur « Tester et verrouiller ce routeur ».' }
+            }));
         },
 
         appliquerPasserelle(ipPasserelle) {
@@ -161,7 +177,7 @@ document.addEventListener('alpine:init', () => {
             if (!host) {
                 this.verrouStatut = 'erreur';
                 this.verrouConflit = false;
-                this.verrouMessage = "Renseignez d'abord l'adresse IP du boîtier MikroTik.";
+                this.verrouMessage = "Renseignez ou sélectionnez d'abord l'adresse IP du boîtier MikroTik.";
                 return;
             }
 

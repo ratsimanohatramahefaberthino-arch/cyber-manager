@@ -125,57 +125,145 @@ class PortailController extends Controller
     }
 
     // ------------------------------------------------------------------
-    // Détection & Verrouillage d'identité (Règle 2)
+    // Détection non destructive & Verrouillage + Auto-bypass (Règle 2)
     // ------------------------------------------------------------------
 
     /**
-     * Détecte l'adresse IP du MikroTik sur toutes les cartes réseau physiques.
+     * Scanne TOUTES les cartes réseau actives de manière 100 % non destructive :
+     * ne sauvegarde rien, ne modifie rien sur aucun routeur, et remonte la liste complète
+     * des candidats (API prête, bloquée par HotSpot, port fermé, ou passerelle injoignable).
      */
-    public function detecterRouteur(): JsonResponse
+    public function detecterRouteur(Request $request): JsonResponse
     {
         try {
-            $portApi    = (int) ($this->reglage('mikrotik_port') ?: 8728);
-            $interfaces = ReseauService::interfaces();
-            $candidats  = ReseauService::candidatsPasserelles();
+            $portSaisi   = (int) $request->query('port', 0);
+            $portApi     = ($portSaisi >= 1 && $portSaisi <= 65535) ? $portSaisi : (int) ($this->reglage('mikrotik_port') ?: 8728);
+            $hoteActuel  = $this->reglage('mikrotik_host');
+            $interfaces  = ReseauService::interfaces();
+            $candidats   = array_slice(ReseauService::candidatsRouteurs(), 0, 12);
 
-            $trouve        = null;
-            $ipServeurFace = null;
+            $routeurs    = [];
+            $nbOuverts   = 0;
+            $nbBloques   = 0;
 
-            foreach ($candidats as $ipCandidat) {
-                if (ReseauService::testerPort($ipCandidat, $portApi, 0.4)) {
-                    $trouve        = $ipCandidat;
-                    $ipServeurFace = ReseauService::ipFaisantFaceA($trouve, $portApi, 0.5);
+            foreach ($candidats as $c) {
+                $ip    = $c['ip'];
+                $sonde = ReseauService::sonderTcp($ip, $portApi, 0.45);
+
+                $ipLocale  = $sonde['ip_locale'] ?: $c['ip_locale'];
+                $macLocale = ($ipLocale ? ReseauService::macPourIp($ipLocale) : null) ?: $c['mac_locale'];
+
+                if ($sonde['ouvert']) {
+                    $nbOuverts++;
+                    $routeurs[] = [
+                        'ip'          => $ip,
+                        'port'        => $portApi,
+                        'statut'      => 'api_ouvert',
+                        'libelle'     => 'API MikroTik joignable',
+                        'carte'       => $c['carte_nom'],
+                        'ip_locale'   => $ipLocale,
+                        'mac_locale'  => $macLocale,
+                        'est_actuel'  => $hoteActuel === $ip,
+                        'message'     => "Port API {$portApi} ouvert.",
+                    ];
+                    continue;
+                }
+
+                if ($sonde['statut'] === 'refuse') {
+                    $estHotspot = ReseauService::sonderHotspotHttp($ip, 0.5);
+                    if ($estHotspot) {
+                        $nbBloques++;
+                        $routeurs[] = [
+                            'ip'         => $ip,
+                            'port'       => $portApi,
+                            'statut'     => 'hotspot_bloque',
+                            'libelle'    => 'Bloqué par le HotSpot',
+                            'carte'      => $c['carte_nom'],
+                            'ip_locale'  => $ipLocale,
+                            'mac_locale' => $macLocale,
+                            'est_actuel' => $hoteActuel === $ip,
+                            'message'    => "Le portail captif HotSpot de ce boîtier rejette l'accès API (port {$portApi}) depuis cette machine.",
+                        ];
+                    } elseif ($c['est_passerelle_reelle'] || $c['source'] === 'enregistre') {
+                        $routeurs[] = [
+                            'ip'         => $ip,
+                            'port'       => $portApi,
+                            'statut'     => 'api_ferme',
+                            'libelle'    => 'Port API fermé',
+                            'carte'      => $c['carte_nom'],
+                            'ip_locale'  => $ipLocale,
+                            'mac_locale' => $macLocale,
+                            'est_actuel' => $hoteActuel === $ip,
+                            'message'    => "Boîtier joignable mais le service API (port {$portApi}) est désactivé ou restreint dans IP > Services.",
+                        ];
+                    }
+                    continue;
+                }
+
+                if ($c['est_passerelle_reelle'] || $c['source'] === 'enregistre') {
+                    $routeurs[] = [
+                        'ip'         => $ip,
+                        'port'       => $portApi,
+                        'statut'     => 'injoignable',
+                        'libelle'    => 'Sans réponse',
+                        'carte'      => $c['carte_nom'],
+                        'ip_locale'  => $ipLocale,
+                        'mac_locale' => $macLocale,
+                        'est_actuel' => $hoteActuel === $ip,
+                        'message'    => "Aucune réponse sur le port {$portApi} (équipement éteint, autre marque ou pare-feu silencieux).",
+                    ];
+                }
+            }
+
+            $ordre = ['api_ouvert' => 1, 'hotspot_bloque' => 2, 'api_ferme' => 3, 'injoignable' => 4];
+            usort($routeurs, fn (array $a, array $b) => ($ordre[$a['statut']] ?? 9) <=> ($ordre[$b['statut']] ?? 9));
+
+            $premierOuvert = null;
+            foreach ($routeurs as $r) {
+                if ($r['statut'] === 'api_ouvert') {
+                    $premierOuvert = $r;
                     break;
                 }
             }
 
-            if (!$ipServeurFace) {
-                $ipServeurFace = ReseauService::ipPrincipale();
+            if ($nbOuverts > 1) {
+                $message = "{$nbOuverts} équipements répondent sur le port API {$portApi}. Choisissez explicitement votre routeur ci-dessous puis cliquez sur « Tester et verrouiller ce routeur ».";
+            } elseif ($nbOuverts === 1) {
+                $message = "1 routeur MikroTik prêt détecté ({$premierOuvert['ip']}). Sélectionnez-le ci-dessous, vérifiez les identifiants puis cliquez sur « Tester et verrouiller ce routeur ».";
+            } elseif ($nbBloques > 0) {
+                $message = "Routeur détecté mais bloqué par son propre HotSpot : autorisez la MAC de ce serveur (ou connectez-le une fois au Wi-Fi du routeur) puis relancez le scan.";
+            } else {
+                $message = "Aucun routeur MikroTik joignable sur le port {$portApi} (" . count($candidats) . ' adresse(s) testée(s)).';
             }
 
             return response()->json([
-                'succes'          => (bool) $trouve,
-                'passerelle'      => $trouve,
-                'ip_serveur'      => $ipServeurFace,
-                'port_api_ouvert' => (bool) $trouve,
+                'succes'          => $nbOuverts > 0,
+                'nb_ouverts'      => $nbOuverts,
+                'nb_bloques'      => $nbBloques,
+                'passerelle'      => $premierOuvert['ip'] ?? null,
+                'ip_serveur'      => $premierOuvert['ip_locale'] ?? ReseauService::ipPrincipale(),
+                'port_api_ouvert' => $nbOuverts > 0,
+                'routeurs'        => $routeurs,
                 'interfaces'      => $interfaces,
-                'message'         => $trouve
-                    ? "Routeur MikroTik détecté à l'adresse {$trouve} (port API {$portApi} ouvert). Renseignez les identifiants puis cliquez sur « Tester et verrouiller ce routeur »."
-                    : "Aucun routeur MikroTik trouvé avec le port {$portApi} ouvert sur vos cartes réseau actives (" . count($candidats) . ' adresse(s) testée(s)).',
+                'message'         => $message,
             ], 200, [], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (\Throwable $e) {
             return response()->json([
                 'succes'     => false,
+                'nb_ouverts' => 0,
+                'nb_bloques' => 0,
                 'passerelle' => null,
-                'message'    => 'Erreur de détection réseau : ' . $e->getMessage(),
+                'routeurs'   => [],
                 'interfaces' => [],
+                'message'    => 'Erreur de détection réseau : ' . $e->getMessage(),
             ], 200);
         }
     }
 
     /**
      * Teste les identifiants saisis, lit l'empreinte matérielle (S/N, Software ID, Identity),
-     * vérifie qu'il n'y a pas de conflit avec un routeur déjà verrouillé, et enregistre/verrouille.
+     * vérifie qu'il n'y a pas de conflit avec un routeur déjà verrouillé, enregistre, verrouille
+     * et assure automatiquement le bypass HotSpot de ce serveur.
      */
     public function verrouillerRouteur(Request $request): JsonResponse
     {
@@ -240,13 +328,31 @@ class PortailController extends Controller
         MikroTikService::verrouillerIdentite($identite);
         $this->oublierCachesRouteur();
 
+        $bypass = ['ok' => false, 'statut' => 'non_verifie', 'mac' => null, 'message' => null];
+        try {
+            $mt     = MikroTikService::depuisBase(['timeout' => 5.0]);
+            $bypass = $mt->assurerBypassServeur();
+        } catch (\Throwable $e) {
+            $bypass = [
+                'ok'      => false,
+                'statut'  => 'erreur',
+                'mac'     => null,
+                'message' => 'Auto-bypass HotSpot non appliqué : ' . $e->getMessage(),
+            ];
+        }
+
         $verrou = MikroTikService::identiteVerrouillee();
+        $msg    = 'Routeur vérifié et verrouillé : ' . MikroTikService::formaterEmpreinte($verrou) . '.';
+        if (!empty($bypass['message'])) {
+            $msg .= ' ' . $bypass['message'];
+        }
 
         return response()->json([
             'ok'      => true,
-            'message' => 'Routeur vérifié et verrouillé : ' . MikroTikService::formaterEmpreinte($verrou) . '.',
+            'message' => $msg,
             'verrou'  => $verrou,
             'detecte' => $identite,
+            'bypass'  => $bypass,
         ]);
     }
 
@@ -371,9 +477,10 @@ class PortailController extends Controller
         } catch (\Throwable) {
         }
 
-        $retour        = redirect()->route('portail.admin')->with('onglet', $d['onglet'] ?? 'general');
-        $avertVerrou   = null;
+        $retour         = redirect()->route('portail.admin')->with('onglet', $d['onglet'] ?? 'general');
+        $avertVerrou    = null;
         $routeurModifie = false;
+        $nouveauVerrou  = false;
 
         if ($request->boolean('efface_routeur')) {
             foreach (['mikrotik_host', 'mikrotik_port', 'mikrotik_user', 'mikrotik_password'] as $k) {
@@ -439,6 +546,7 @@ class PortailController extends Controller
                         }
 
                         MikroTikService::verrouillerIdentite($identite);
+                        $nouveauVerrou  = true;
                         $routeurModifie = true;
                     } catch (\Throwable $e) {
                         if ($verrouActuel['actif'] && $cibleModifiee) {
@@ -449,12 +557,9 @@ class PortailController extends Controller
                                     . '). Réglages du routeur conservés inchangés.');
                         }
 
-                        if ($diffuser) {
-                            // On enregistre les identifiants saisis (si premier paramétrage), puis la diffusion remontera l'erreur exacte.
-                            $avertVerrou = 'Identité du routeur non encore verrouillée : ' . $e->getMessage();
-                        } else {
-                            $avertVerrou = 'Paramètres enregistrés, mais routeur injoignable pour le verrouillage (' . $e->getMessage() . ').';
-                        }
+                        $avertVerrou = $diffuser
+                            ? 'Identité du routeur non encore verrouillée : ' . $e->getMessage()
+                            : 'Paramètres enregistrés, mais routeur injoignable pour le verrouillage (' . $e->getMessage() . ').';
                     }
                 }
 
@@ -465,6 +570,13 @@ class PortailController extends Controller
                     CyberSetting::setReseau('mikrotik_password', $passwordEffectif);
                 }
                 $routeurModifie = true;
+
+                if ($nouveauVerrou && !$diffuser) {
+                    try {
+                        MikroTikService::depuisBase(['timeout' => 5.0])->assurerBypassServeur();
+                    } catch (\Throwable) {
+                    }
+                }
             }
         }
 
@@ -473,12 +585,11 @@ class PortailController extends Controller
         }
 
         if (!$diffuser) {
-            $msg = 'Réglages enregistrés avec succès.';
             if ($avertVerrou !== null) {
                 return $retour->with('warning', $avertVerrou);
             }
 
-            return $retour->with('success', $msg);
+            return $retour->with('success', 'Réglages enregistrés avec succès.');
         }
 
         $portServeur = (int) ($request->getPort() ?: 80);
