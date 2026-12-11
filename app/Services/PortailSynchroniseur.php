@@ -6,16 +6,19 @@ use App\Models\CyberSetting;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 /**
- * Réconciliation du routeur : calcule l'état désiré STRICTEMENT ciblé sur le sous-réseau
- * du routeur verrouillé (jamais les autres cartes du PC), l'applique au MikroTik et pousse
- * automatiquement tous les vouchers en attente (Règles 1, 2, 3 & 4).
+ * Réconciliation du routeur :
+ *  - vérifie le verrou matériel ET l'absence de conflit avec un autre serveur Cyber Manager ;
+ *  - n'écrit que l'IP faisant face au routeur lié (jamais les autres cartes) ;
+ *  - pousse les vouchers en attente dès que ce serveur est propriétaire actif.
  */
 final class PortailSynchroniseur
 {
-    private const VALIDITE_SECONDES = 900;
+    private const VALIDITE_SECONDES          = 900;
     private const PAUSE_APRES_ECHEC_SECONDES = 60;
+    private const PAUSE_CONFLIT_SECONDES     = 300;
 
     private MikroTikService $mt;
 
@@ -48,7 +51,7 @@ final class PortailSynchroniseur
             'face'    => $ips[0] ?? null,
             'ips'     => $ips,
             'bases'   => $bases,
-            'domaine' => $this->domaine(),
+            'domaine' => ReseauService::domaineLocal(),
             'url'     => ($bases[0] ?? '') . '/portail',
         ];
     }
@@ -64,6 +67,10 @@ final class PortailSynchroniseur
             return $this->resultat('ignore', true, 'Routeur non verrouillé : réconciliation en attente de validation.');
         }
 
+        if (!$force && $this->enConflitServeurRecent()) {
+            return $this->resultat('conflit', false, 'Un autre serveur Cyber Manager pilote actuellement ce routeur.');
+        }
+
         if (!$force && $this->enPauseApresEchec()) {
             return $this->resultat('attente', true, 'Nouvel essai dans quelques instants.');
         }
@@ -71,30 +78,41 @@ final class PortailSynchroniseur
         $e = $this->etatDesire();
 
         if ($e['bases'] === [] || $e['face'] === null) {
-            return $this->noter(false, null, 'Aucune adresse réseau faisant face au routeur liée n\'est joignable.');
+            return $this->noter(false, null, 'Aucune adresse réseau faisant face au routeur lié n\'est joignable.');
         }
 
-        $hash = sha1(json_encode([$e['bases'], $e['domaine'], $e['face'], $verrou['serial'], $verrou['software_id']]));
+        $tag  = MikroTikService::tagServeur();
+        $hash = sha1(json_encode([$e['bases'], $e['domaine'], $e['face'], $verrou['serial'], $verrou['software_id'], $tag]));
 
         if (!$force
             && CyberSetting::reseau('portail_etat_hash') === $hash
             && CyberSetting::reseau('portail_sync_ok') === '1'
+            && CyberSetting::reseau('portail_conflit_serveur') !== '1'
             && $this->etatRecent()) {
             return $this->resultat('aucune', true, 'Routeur déjà à jour.');
         }
 
         try {
-            $this->mt->enSession(function (MikroTikService $mt) use ($e) {
-                $mt->assurerBypassServeur();
-                $mt->synchroniserWalledGarden($e['ips'], (string) $e['port']);
-                $mt->verifierEtAjusterDhcpDns();
-                $mt->configurerDnsLocal($e['domaine'], $e['face']);
-                $mt->installerRedirectionHotspotOuErreur($e['url'], $e['bases']);
-                $mt->actualiserUrlLoginHotspot();
-                $mt->viderCacheDns();
+            $mt = $force
+                ? MikroTikService::depuisBase(['ignorer_conflit_proprietaire' => true])
+                : $this->mt;
+
+            $mt->enSession(function (MikroTikService $s) use ($e, $force) {
+                $proprio = $s->verifierProprietaireRouteur($force);
+                if (!$proprio['ok']) {
+                    throw new RuntimeException($proprio['message']);
+                }
+
+                $s->assurerBypassServeur();
+                $s->synchroniserWalledGarden($e['ips'], (string) $e['port']);
+                $s->verifierEtAjusterDhcpDns();
+                $s->configurerDnsLocal($e['domaine'], $e['face']);
+                $s->installerRedirectionHotspotOuErreur($e['url'], $e['bases']);
+                $s->actualiserUrlLoginHotspot();
+                $s->viderCacheDns();
             });
 
-            // Règle 4 : Dès que le routeur verrouillé répond, pousser tous les vouchers en attente
+            // Règle 4 : Dès que ce serveur est propriétaire actif et que le routeur répond, pousser les vouchers en attente
             try {
                 app(VoucherService::class)->synchroniserVouchersEnAttente(100);
             } catch (\Throwable $eSync) {
@@ -109,25 +127,9 @@ final class PortailSynchroniseur
         CyberSetting::setReseau('portail_etat_hash', $hash);
         CyberSetting::setReseau('portail_etat_at', now()->toIso8601String());
 
-        $message = "Routeur synchronisé sur l'adresse ciblée {$e['face']} (port {$e['port']}).";
+        $message = "Routeur synchronisé sur l'adresse ciblée {$e['face']} (port {$e['port']}, serveur {$tag}).";
 
         return $this->noter(true, $e['face'], $message, 'appliquee');
-    }
-
-    private function domaine(): string
-    {
-        $d = strtolower(trim((string) CyberSetting::reseau('portail_domaine', '')));
-        if ($d !== '') {
-            return $d;
-        }
-
-        $id    = (string) CyberSetting::query()->where('cle', 'serveur_id')->value('valeur');
-        $court = substr((string) preg_replace('/[^a-z0-9]/i', '', $id), 0, 6) ?: bin2hex(random_bytes(3));
-
-        $d = strtolower('portail-' . $court . '.lan');
-        CyberSetting::setReseau('portail_domaine', $d);
-
-        return $d;
     }
 
     private function etatRecent(): bool
@@ -136,6 +138,20 @@ final class PortailSynchroniseur
             $at = CyberSetting::reseau('portail_etat_at');
 
             return $at && Carbon::parse($at)->diffInSeconds(now(), true) < self::VALIDITE_SECONDES;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function enConflitServeurRecent(): bool
+    {
+        try {
+            if (CyberSetting::reseau('portail_conflit_serveur') !== '1') {
+                return false;
+            }
+            $at = CyberSetting::reseau('portail_sync_at');
+
+            return $at && Carbon::parse($at)->diffInSeconds(now(), true) < self::PAUSE_CONFLIT_SECONDES;
         } catch (\Throwable) {
             return false;
         }
@@ -187,7 +203,7 @@ final class PortailSynchroniseur
         $brut = $e->getMessage();
 
         return match (true) {
-            (bool) preg_match('/verrou d\'identit|non verrouill/i', $brut)
+            (bool) preg_match('/conflit de serveurs|verrou d\'identit|non verrouill|autre serveur/i', $brut)
                 => mb_substr($brut, 0, 220),
             (bool) preg_match('/impossible|timeout|ferm|refused/i', $brut)
                 => 'Le routeur ne répond pas sur son port API 8728. Vérifiez l\'adresse configurée dans l\'onglet Réseau.',

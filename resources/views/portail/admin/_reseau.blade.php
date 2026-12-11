@@ -1,5 +1,28 @@
 <div x-show="tab === 'reseau'" x-cloak class="space-y-6" role="tabpanel">
 
+    {{-- ALERTE CONFLIT DE PROPRIÉTAIRE MULTI-SERVEURS (Règle 2 & 4) --}}
+    <div x-show="conflitServeur.conflit" x-cloak
+         class="rounded-2xl border border-rose-300 bg-rose-50 p-4 text-xs text-rose-950 shadow-xs space-y-2.5 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-100">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="space-y-1">
+                <p class="text-sm font-bold flex items-center gap-1.5">
+                    <span>🛑</span>
+                    <span>Un autre serveur Cyber Manager pilote actuellement ce routeur</span>
+                </p>
+                <p class="leading-relaxed">
+                    Le routeur porte l'empreinte du serveur <strong class="font-mono" x-text="conflitServeur.autre_tag || 'inconnu'"></strong>
+                    (ce PC est identifié <strong class="font-mono" x-text="conflitServeur.mon_tag"></strong>).
+                    Par sécurité, toutes les écritures automatiques de ce PC sont suspendues pour éviter tout conflit entre serveurs.
+                </p>
+            </div>
+            <button type="button" @click="prendreControleRouteur()" :disabled="priseControleEnCours"
+                    class="shrink-0 rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50">
+                <span x-text="priseControleEnCours ? 'Prise de contrôle…' : 'Prendre le contrôle depuis ce serveur'"></span>
+            </button>
+        </div>
+        <p x-show="priseControleMessage" x-cloak class="font-semibold" x-text="priseControleMessage"></p>
+    </div>
+
     {{-- CARTE 1 : ASSISTANT DE LIAISON NON DESTRUCTIF + ACCÈS ROUTEUR --}}
     <x-portail.carte titre="Liaison avec le routeur MikroTik" aide="Permet à Cyber Manager de piloter le Wi-Fi, couper les connexions expirées et rediriger les clients." icone="key">
         <div class="space-y-4">
@@ -187,7 +210,7 @@
                 </div>
             </div>
 
-            {{-- VERROU D'IDENTITÉ MATÉRIEL + AUTO-BYPASS (Règle 2 & 4) --}}
+            {{-- VERROU D'IDENTITÉ MATÉRIEL + AUTO-BYPASS + PROPRIÉTAIRE (Règle 2 & 4) --}}
             <div class="rounded-xl border p-4 text-xs space-y-3 transition"
                  :class="verrou.actif
                     ? 'border-emerald-200 bg-emerald-50/70 text-slate-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-slate-200'
@@ -198,11 +221,9 @@
                             <span x-text="verrou.actif ? '🔒' : '⚠'"></span>
                             <span x-text="verrou.actif ? 'Routeur verrouillé par empreinte matérielle' : 'Identité matérielle non encore verrouillée'"></span>
                         </p>
-                        <p class="mt-0.5 text-[11px] opacity-85" x-show="verrou.actif">
-                            Cyber Manager refuse automatiquement toute écriture si un autre boîtier répond à cette adresse, et maintient l'autorisation HotSpot de ce serveur.
-                        </p>
-                        <p class="mt-0.5 text-[11px] opacity-85" x-show="!verrou.actif">
-                            Cliquez sur « Tester et verrouiller ce routeur » pour vérifier l'équipement, activer le verrou matériel et autoriser automatiquement ce serveur dans le HotSpot.
+                        <p class="mt-0.5 text-[11px] opacity-85">
+                            Identifiant de ce serveur : <strong class="font-mono" x-text="conflitServeur.mon_tag"></strong>
+                            <span x-show="verrou.actif && !conflitServeur.conflit"> · propriétaire actif.</span>
                         </p>
                     </div>
 

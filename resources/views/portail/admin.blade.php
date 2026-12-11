@@ -24,13 +24,14 @@
     $form['portail_domaine'] = old('portail_domaine', $domaine);
 
     $payload = [
-        'tab'        => $onglet,
-        'form'       => $form,
-        'logoUrl'    => $logoUrl,
-        'tarif'      => $tarifTexte,
-        'port'       => $port,
-        'interfaces' => $interfaces ?? [],
-        'verrou'     => $verrou ?? ['actif' => false],
+        'tab'            => $onglet,
+        'form'           => $form,
+        'logoUrl'        => $logoUrl,
+        'tarif'          => $tarifTexte,
+        'port'           => $port,
+        'interfaces'     => $interfaces ?? [],
+        'verrou'         => $verrou ?? ['actif' => false],
+        'conflitServeur' => $conflitServeur ?? ['conflit' => false, 'mon_tag' => '', 'autre_tag' => null],
     ];
 
     $champ   = 'w-full rounded-lg border-slate-300 bg-white text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-violet-500 focus:ring-violet-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white';
@@ -61,6 +62,9 @@ document.addEventListener('alpine:init', () => {
         verrouMessage: '',
         verrouStatut: null,
         verrouConflit: false,
+        conflitServeur: init.conflitServeur || { conflit: false, mon_tag: '', autre_tag: null },
+        priseControleEnCours: false,
+        priseControleMessage: '',
         echelle: 1,
         detectionEnCours: false,
         detectionMessage: '',
@@ -125,7 +129,6 @@ document.addEventListener('alpine:init', () => {
                 this.routeursDetectes = Array.isArray(data.routeurs) ? data.routeurs : [];
 
                 const hostInput = document.getElementById('mt-host');
-                // Pré-remplit uniquement si le champ IP est encore vide ET qu'un seul routeur API est ouvert
                 if (hostInput && !hostInput.value.trim() && data.nb_ouverts === 1 && data.passerelle) {
                     hostInput.value = data.passerelle;
                 }
@@ -202,11 +205,12 @@ document.addEventListener('alpine:init', () => {
 
                 if (res.ok && data.ok) {
                     this.verrou = data.verrou || { actif: true };
-                    this.verrouStatut = 'succes';
+                    if (data.conflit_serveur) this.conflitServeur = data.conflit_serveur;
+                    this.verrouStatut = this.conflitServeur.conflit ? 'conflit' : 'succes';
                     this.verrouConflit = false;
                     this.verrouMessage = data.message;
                     if (document.getElementById('mt-pass')) document.getElementById('mt-pass').value = '';
-                    window.dispatchEvent(new CustomEvent('cm-toast', { detail: { ok: true, message: data.message } }));
+                    window.dispatchEvent(new CustomEvent('cm-toast', { detail: { ok: !this.conflitServeur.conflit, message: data.message } }));
                 } else if (res.status === 409 && data.conflit_identite) {
                     this.verrouStatut = 'conflit';
                     this.verrouConflit = true;
@@ -225,6 +229,33 @@ document.addEventListener('alpine:init', () => {
             }
         },
 
+        async prendreControleRouteur() {
+            if (!confirm("Confirmez-vous que CE serveur devient le propriétaire officiel de ce routeur ?")) {
+                return;
+            }
+
+            this.priseControleEnCours = true;
+            this.priseControleMessage = '';
+
+            try {
+                const res = await window.cmFetch("{{ route('portail.admin.prendre-controle') }}", { method: 'POST' });
+                const data = await res.json();
+
+                if (data.conflit_serveur) this.conflitServeur = data.conflit_serveur;
+                this.priseControleMessage = data.message || '';
+
+                if (res.ok && data.ok) {
+                    window.dispatchEvent(new CustomEvent('cm-toast', { detail: { ok: true, message: data.message } }));
+                } else {
+                    window.dispatchEvent(new CustomEvent('cm-toast', { detail: { ok: false, message: data.message || 'Échec.' } }));
+                }
+            } catch (e) {
+                this.priseControleMessage = 'Erreur réseau lors de la prise de contrôle.';
+            } finally {
+                this.priseControleEnCours = false;
+            }
+        },
+
         async deverrouillerRouteur() {
             if (!confirm("Retirer le verrou matériel actuel ? Aucune synchronisation ne s'exécutera tant qu'un nouveau routeur n'aura pas été verrouillé.")) {
                 return;
@@ -237,6 +268,7 @@ document.addEventListener('alpine:init', () => {
                 const data = await res.json();
                 if (res.ok && data.ok) {
                     this.verrou = data.verrou || { actif: false };
+                    if (data.conflit_serveur) this.conflitServeur = data.conflit_serveur;
                     this.verrouStatut = 'succes';
                     this.verrouMessage = data.message;
                 } else {

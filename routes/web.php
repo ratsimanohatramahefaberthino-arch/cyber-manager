@@ -233,6 +233,7 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
         Route::get('/admin/portail/detecter-routeur', [PortailController::class, 'detecterRouteur'])->name('portail.admin.detecter');
         Route::post('/admin/portail/verrouiller', [PortailController::class, 'verrouillerRouteur'])->name('portail.admin.verrouiller');
         Route::post('/admin/portail/deverrouiller', [PortailController::class, 'deverrouillerRouteur'])->name('portail.admin.deverrouiller');
+        Route::post('/admin/portail/prendre-controle', [PortailController::class, 'prendreControleRouteur'])->name('portail.admin.prendre-controle');
     });
 });
 

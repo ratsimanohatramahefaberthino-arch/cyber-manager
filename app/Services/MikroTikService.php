@@ -4,11 +4,13 @@ namespace App\Services;
 
 use App\Models\CyberSetting;
 use App\Services\MikroTik\MikrotikConnection;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 class MikroTikService
 {
     public const COMMENTAIRE_WG      = 'Cyber Manager - Portail Captif';
+    public const COMMENTAIRE_DNS     = 'Portail Captif (Auto)';
     public const COMMENTAIRE_SERVEUR = 'Cyber Manager - Serveur';
     private const TAILLE_MAX_REDIRECTION = 3900;
 
@@ -16,11 +18,13 @@ class MikroTikService
     private bool $loggedIn = false;
     private int $profondeurSession = 0;
     private bool $verifierVerrou = true;
+    private bool $ignorerConflitProprietaire = false;
     private array $config;
 
     public function __construct(array $config = [])
     {
-        $this->verifierVerrou = (bool) ($config['verifier_verrou'] ?? true);
+        $this->verifierVerrou             = (bool) ($config['verifier_verrou'] ?? true);
+        $this->ignorerConflitProprietaire = (bool) ($config['ignorer_conflit_proprietaire'] ?? false);
 
         // Source UNIQUE : les réglages en base de données (ou surcharges explicites passées à l'instance).
         // Aucun repli vers .env / config('mikrotik.host') pour les identifiants du routeur (Règle 1 & 3).
@@ -49,7 +53,8 @@ class MikroTikService
     /** Instance d'inspection en lecture seule (assistant de liaison / vérification d'identité). */
     public static function sansVerrou(array $config): self
     {
-        $config['verifier_verrou'] = false;
+        $config['verifier_verrou']             = false;
+        $config['ignorer_conflit_proprietaire'] = true;
 
         return new self($config);
     }
@@ -78,6 +83,144 @@ class MikroTikService
             'user'      => (string) $this->config['user'],
             'ssl'       => (bool) $this->config['ssl'],
         ];
+    }
+
+    // -----------------------------------------------------------------
+    // Identité du serveur Cyber Manager & Anti-conflit multi-serveurs (Règle 4)
+    // -----------------------------------------------------------------
+
+    /** Identifiant unique et persistant de CETTE installation serveur. */
+    public static function serveurId(): string
+    {
+        $id = trim((string) self::reglage('serveur_id', ''));
+        if ($id !== '') {
+            return $id;
+        }
+
+        $id = (string) Str::uuid();
+        try {
+            CyberSetting::setReseau('serveur_id', $id);
+        } catch (\Throwable) {
+        }
+
+        return $id;
+    }
+
+    /** Marqueur court (8 caractères alphanumériques) inscrit dans les commentaires du routeur. */
+    public static function tagServeur(?string $serveurId = null): string
+    {
+        $brut = $serveurId ?? self::serveurId();
+        $tag  = strtolower((string) preg_replace('/[^a-z0-9]/i', '', $brut));
+
+        return substr($tag, 0, 8) ?: 'cm000001';
+    }
+
+    /** @return array{conflit:bool, mon_tag:string, autre_tag:?string} */
+    public static function etatConflitServeur(): array
+    {
+        return [
+            'conflit'   => self::reglage('portail_conflit_serveur') === '1',
+            'mon_tag'   => self::tagServeur(),
+            'autre_tag' => self::reglage('portail_autre_serveur'),
+        ];
+    }
+
+    /**
+     * Vérifie si un autre serveur Cyber Manager pilote déjà ce routeur via le marqueur [srv:xxxxxxxx].
+     * Si $revendiquer = true (action explicite du gérant), ce serveur reprend officiellement le contrôle.
+     *
+     * @return array{ok:bool, conflit:bool, mon_tag:string, autre_tag:?string, message:string}
+     */
+    public function verifierProprietaireRouteur(bool $revendiquer = false): array
+    {
+        $this->exigerVerrouIdentite(ignorerConflit: true);
+
+        $monTag = self::tagServeur();
+
+        return $this->enSession(function () use ($monTag, $revendiquer) {
+            $autresTags = [];
+            $collecter  = function (?string $comment) use ($monTag, &$autresTags): void {
+                if (!$comment) {
+                    return;
+                }
+                if (preg_match('/\[srv:([a-z0-9]{4,16})\]/i', $comment, $m)) {
+                    $tag = strtolower($m[1]);
+                    if ($tag !== $monTag && !in_array($tag, $autresTags, true)) {
+                        $autresTags[] = $tag;
+                    }
+                }
+            };
+
+            $dnsEntries = [];
+            try {
+                $dnsEntries = $this->query('/ip/dns/static/print');
+                foreach ($dnsEntries as $dns) {
+                    $c = (string) ($dns['comment'] ?? '');
+                    if (str_contains($c, self::COMMENTAIRE_DNS) || str_starts_with($c, 'Cyber Manager')) {
+                        $collecter($c);
+                    }
+                }
+            } catch (\Throwable) {
+            }
+
+            $wgEntries = [];
+            try {
+                $wgEntries = $this->query('/ip/hotspot/walled-garden/ip/print');
+                foreach ($wgEntries as $wg) {
+                    $c = (string) ($wg['comment'] ?? '');
+                    if (str_starts_with($c, self::COMMENTAIRE_WG)) {
+                        $collecter($c);
+                    }
+                }
+            } catch (\Throwable) {
+            }
+
+            if ($autresTags !== [] && !$revendiquer) {
+                $autre = $autresTags[0];
+                CyberSetting::setReseau('portail_conflit_serveur', '1');
+                CyberSetting::setReseau('portail_autre_serveur', $autre);
+
+                return [
+                    'ok'        => false,
+                    'conflit'   => true,
+                    'mon_tag'   => $monTag,
+                    'autre_tag' => $autre,
+                    'message'   => "Conflit de serveurs : un autre serveur Cyber Manager ({$autre}) pilote déjà ce routeur. Cliquez sur « Prendre le contrôle » si ce PC est désormais le serveur principal.",
+                ];
+            }
+
+            if ($revendiquer) {
+                foreach ($wgEntries as $wg) {
+                    $c = (string) ($wg['comment'] ?? '');
+                    if (isset($wg['.id']) && str_starts_with($c, self::COMMENTAIRE_WG)) {
+                        $nouveau = self::COMMENTAIRE_WG . ' [srv:' . $monTag . ']';
+                        if ($c !== $nouveau) {
+                            $this->queryWithId('/ip/hotspot/walled-garden/ip/set', $wg['.id'], ['comment' => $nouveau]);
+                        }
+                    }
+                }
+                foreach ($dnsEntries as $dns) {
+                    $c = (string) ($dns['comment'] ?? '');
+                    if (isset($dns['.id']) && str_starts_with($c, self::COMMENTAIRE_DNS)) {
+                        $nouveau = self::COMMENTAIRE_DNS . ' [srv:' . $monTag . ']';
+                        if ($c !== $nouveau) {
+                            $this->queryWithId('/ip/dns/static/set', $dns['.id'], ['comment' => $nouveau]);
+                        }
+                    }
+                }
+            }
+
+            CyberSetting::setReseau('portail_conflit_serveur', '0');
+            CyberSetting::setReseau('portail_autre_serveur', null);
+
+            return [
+                'ok'        => true,
+                'conflit'   => false,
+                'mon_tag'   => $monTag,
+                'autre_tag' => null,
+                'message'   => "Ce serveur ({$monTag}) est propriétaire actif du routeur.",
+            ];
+        });
     }
 
     // -----------------------------------------------------------------
@@ -137,6 +280,8 @@ class MikroTikService
             'mikrotik_model',
             'mikrotik_verrouille_at',
             'mikrotik_hotspot_url',
+            'portail_conflit_serveur',
+            'portail_autre_serveur',
         ] as $cle) {
             CyberSetting::setReseau($cle, null);
         }
@@ -202,7 +347,7 @@ class MikroTikService
             . '). Par sécurité, toute écriture est bloquée.';
     }
 
-    private function exigerVerrouIdentite(): void
+    private function exigerVerrouIdentite(bool $ignorerConflit = false): void
     {
         if (!$this->verifierVerrou) {
             return;
@@ -213,6 +358,16 @@ class MikroTikService
             throw new RuntimeException(
                 'Routeur non verrouillé : ouvrez Paramètres > Portail Captif > Réseau et cliquez sur « Tester et verrouiller ce routeur ».'
             );
+        }
+
+        if (!$ignorerConflit && !$this->ignorerConflitProprietaire) {
+            $etat = self::etatConflitServeur();
+            if ($etat['conflit']) {
+                $autre = $etat['autre_tag'] ?: 'inconnu';
+                throw new RuntimeException(
+                    "Écriture suspendue : un autre serveur Cyber Manager ({$autre}) pilote ce routeur. Prenez le contrôle dans Paramètres > Portail Captif > Réseau."
+                );
+            }
         }
     }
 
@@ -731,8 +886,7 @@ class MikroTikService
     }
 
     /**
-     * Résout les vrais dossiers « html-directory » utilisés par les serveurs HotSpot actifs
-     * (en suivant le « profile » réel du serveur HotSpot, ex. « izara », et non le 1er profil venu).
+     * Résout les vrais dossiers « html-directory » utilisés par les serveurs HotSpot actifs.
      *
      * @return string[]
      */
@@ -790,8 +944,7 @@ class MikroTikService
     }
 
     /**
-     * Résout l'URL de soumission réelle du portail HotSpot (dns-name du profil actif ou IP de l'interface HotSpot)
-     * et la mémorise en base pour que /portail ne retombe jamais sur une URL erronée.
+     * Résout l'URL de soumission réelle du portail HotSpot et la mémorise en base.
      */
     public function actualiserUrlLoginHotspot(): ?string
     {
@@ -879,13 +1032,13 @@ class MikroTikService
     /**
      * @return array{ok:bool, message:string, etapes:array<int,array{nom:string,ok:bool,critique:bool,detail:string}>, avertissements:string[]}
      */
-    public function appliquerPortailComplet(?string $ipServeur, int $port, string $domaine, bool $redemarrerHotspot = false): array
+    public function appliquerPortailComplet(?string $ipServeur, int $port, string $domaine, bool $redemarrerHotspot = false, bool $revendiquerPropriete = true): array
     {
         if (!$this->estConfigure()) {
             return ['ok' => true, 'message' => 'Aucun routeur configuré : rien à envoyer.', 'etapes' => [], 'avertissements' => []];
         }
 
-        $this->exigerVerrouIdentite();
+        $this->exigerVerrouIdentite(ignorerConflit: $revendiquerPropriete);
 
         $etapes = [];
 
@@ -904,7 +1057,7 @@ class MikroTikService
 
         $ipValide = $ipServeur !== null && ReseauService::valide($ipServeur);
 
-        $this->enSession(function () use ($executer, $ipServeur, $ipValide, $port, $domaine, $redemarrerHotspot) {
+        $this->enSession(function () use ($executer, $ipServeur, $ipValide, $port, $domaine, $redemarrerHotspot, $revendiquerPropriete) {
             $connecte = $executer('Connexion au routeur', true, function () {
                 $i = $this->testConnection();
 
@@ -912,6 +1065,19 @@ class MikroTikService
             });
 
             if (!$connecte) {
+                return;
+            }
+
+            $proprioOk = $executer('Propriété du serveur', true, function () use ($revendiquerPropriete) {
+                $p = $this->verifierProprietaireRouteur($revendiquerPropriete);
+                if (!$p['ok']) {
+                    throw new RuntimeException($p['message']);
+                }
+
+                return $p['message'];
+            });
+
+            if (!$proprioOk) {
                 return;
             }
 
@@ -1024,7 +1190,7 @@ class MikroTikService
         foreach ($this->query('/ip/dns/static/print') as $dns) {
             $comment = (string) ($dns['comment'] ?? '');
             $address = (string) ($dns['address'] ?? '');
-            $estAuto = $comment === 'Portail Captif (Auto)'
+            $estAuto = str_starts_with($comment, self::COMMENTAIRE_DNS)
                 || str_starts_with($comment, 'Cyber Manager')
                 || str_starts_with($address, '169.254.');
             if ($estAuto && isset($dns['.id'])) {
@@ -1058,7 +1224,8 @@ class MikroTikService
     public function synchroniserWalledGarden(array $ips, string $port): void
     {
         $this->exigerVerrouIdentite();
-        $ips = array_values(array_unique(array_filter(array_map('strval', $ips))));
+        $ips             = array_values(array_unique(array_filter(array_map('strval', $ips))));
+        $commentaireCible = self::COMMENTAIRE_WG . ' [srv:' . self::tagServeur() . ']';
 
         $presentes = [];
         foreach ($this->query('/ip/hotspot/walled-garden/ip/print') as $wg) {
@@ -1075,6 +1242,11 @@ class MikroTikService
 
             if ($garde) {
                 $presentes[$cle] = true;
+                if ($comment !== $commentaireCible && isset($wg['.id'])) {
+                    $this->queryWithId('/ip/hotspot/walled-garden/ip/set', $wg['.id'], [
+                        'comment' => $commentaireCible,
+                    ]);
+                }
                 continue;
             }
             if (isset($wg['.id'])) {
@@ -1090,7 +1262,7 @@ class MikroTikService
                 'dst-port'    => $port,
                 'protocol'    => 'tcp',
                 'action'      => 'accept',
-                'comment'     => self::COMMENTAIRE_WG,
+                'comment'     => $commentaireCible,
             ]);
         }
     }
@@ -1347,21 +1519,22 @@ HTML;
     public function configurerDnsLocal(string $domaine, string $ip): void
     {
         $this->exigerVerrouIdentite();
-        $existantes = $this->queryFiltered('/ip/dns/static/print', ['name' => $domaine]);
+        $existantes     = $this->queryFiltered('/ip/dns/static/print', ['name' => $domaine]);
+        $commentaireDns = self::COMMENTAIRE_DNS . ' [srv:' . self::tagServeur() . ']';
 
         if (!empty($existantes)) {
             $id = $existantes[0]['.id'];
-            if (($existantes[0]['address'] ?? '') !== $ip || ($existantes[0]['comment'] ?? '') !== 'Portail Captif (Auto)') {
+            if (($existantes[0]['address'] ?? '') !== $ip || ($existantes[0]['comment'] ?? '') !== $commentaireDns) {
                 $this->queryWithId('/ip/dns/static/set', $id, [
                     'address' => $ip,
-                    'comment' => 'Portail Captif (Auto)',
+                    'comment' => $commentaireDns,
                 ]);
             }
         } else {
             $this->query('/ip/dns/static/add', [
                 'name'    => $domaine,
                 'address' => $ip,
-                'comment' => 'Portail Captif (Auto)',
+                'comment' => $commentaireDns,
             ]);
         }
     }

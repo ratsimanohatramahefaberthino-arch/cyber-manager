@@ -8,6 +8,7 @@ use App\Models\Session;
 use App\Services\MikroTikService;
 use App\Services\MikroTikStatusService;
 use App\Services\PortailConfig;
+use App\Services\PortailSynchroniseur;
 use App\Services\ReseauService;
 use App\Services\TarifService;
 use Carbon\Carbon;
@@ -125,14 +126,9 @@ class PortailController extends Controller
     }
 
     // ------------------------------------------------------------------
-    // Détection non destructive & Verrouillage + Auto-bypass (Règle 2)
+    // Détection non destructive, Verrouillage & Propriétaire (Règle 2 & 4)
     // ------------------------------------------------------------------
 
-    /**
-     * Scanne TOUTES les cartes réseau actives de manière 100 % non destructive :
-     * ne sauvegarde rien, ne modifie rien sur aucun routeur, et remonte la liste complète
-     * des candidats (API prête, bloquée par HotSpot, port fermé, ou passerelle injoignable).
-     */
     public function detecterRouteur(Request $request): JsonResponse
     {
         try {
@@ -260,11 +256,6 @@ class PortailController extends Controller
         }
     }
 
-    /**
-     * Teste les identifiants saisis, lit l'empreinte matérielle (S/N, Software ID, Identity),
-     * vérifie qu'il n'y a pas de conflit avec un routeur déjà verrouillé, enregistre, verrouille
-     * et assure automatiquement le bypass HotSpot + la résolution de l'URL HotSpot réelle.
-     */
     public function verrouillerRouteur(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -328,11 +319,24 @@ class PortailController extends Controller
         MikroTikService::verrouillerIdentite($identite);
         $this->oublierCachesRouteur();
 
-        $bypass = ['ok' => false, 'statut' => 'non_verifie', 'mac' => null, 'message' => null];
+        $proprio = ['ok' => true, 'conflit' => false, 'mon_tag' => MikroTikService::tagServeur(), 'autre_tag' => null, 'message' => ''];
+        $bypass  = ['ok' => false, 'statut' => 'non_verifie', 'mac' => null, 'message' => null];
+
         try {
-            $mt     = MikroTikService::depuisBase(['timeout' => 5.0]);
-            $bypass = $mt->assurerBypassServeur();
-            $mt->actualiserUrlLoginHotspot();
+            $mt      = MikroTikService::depuisBase(['timeout' => 5.0, 'ignorer_conflit_proprietaire' => true]);
+            $proprio = $mt->verifierProprietaireRouteur(false);
+
+            if ($proprio['ok']) {
+                $bypass = $mt->assurerBypassServeur();
+                $mt->actualiserUrlLoginHotspot();
+            } else {
+                $bypass = [
+                    'ok'      => false,
+                    'statut'  => 'conflit_serveur',
+                    'mac'     => null,
+                    'message' => $proprio['message'],
+                ];
+            }
         } catch (\Throwable $e) {
             $bypass = [
                 'ok'      => false,
@@ -349,12 +353,53 @@ class PortailController extends Controller
         }
 
         return response()->json([
-            'ok'      => true,
-            'message' => $msg,
-            'verrou'  => $verrou,
-            'detecte' => $identite,
-            'bypass'  => $bypass,
+            'ok'              => true,
+            'message'         => $msg,
+            'verrou'          => $verrou,
+            'detecte'         => $identite,
+            'bypass'          => $bypass,
+            'conflit_serveur' => MikroTikService::etatConflitServeur(),
         ]);
+    }
+
+    /**
+     * Action explicite du gérant : revendique la propriété de ce routeur pour ce serveur
+     * (met à jour le marqueur [srv:xxxxxxxx] et relance la synchronisation complète).
+     */
+    public function prendreControleRouteur(): JsonResponse
+    {
+        $verrou = MikroTikService::identiteVerrouillee();
+        if (!$verrou['actif']) {
+            return response()->json([
+                'ok'      => false,
+                'message' => 'Verrouillez d\'abord le routeur avant d\'en prendre le contrôle.',
+            ], 422);
+        }
+
+        try {
+            $r = (new PortailSynchroniseur())->reconcilier(true);
+            $this->oublierCachesRouteur();
+
+            if (!$r['ok']) {
+                return response()->json([
+                    'ok'              => false,
+                    'message'         => $r['message'],
+                    'conflit_serveur' => MikroTikService::etatConflitServeur(),
+                ], 422);
+            }
+
+            return response()->json([
+                'ok'              => true,
+                'message'         => 'Ce serveur est désormais le propriétaire actif du routeur. ' . $r['message'],
+                'conflit_serveur' => MikroTikService::etatConflitServeur(),
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'ok'              => false,
+                'message'         => 'Prise de contrôle impossible : ' . $e->getMessage(),
+                'conflit_serveur' => MikroTikService::etatConflitServeur(),
+            ], 422);
+        }
     }
 
     /** Déverrouille manuellement le routeur actuel pour autoriser un changement de matériel. */
@@ -367,9 +412,10 @@ class PortailController extends Controller
 
         if ($request->expectsJson()) {
             return response()->json([
-                'ok'      => true,
-                'message' => $msg,
-                'verrou'  => MikroTikService::identiteVerrouillee(),
+                'ok'              => true,
+                'message'         => $msg,
+                'verrou'          => MikroTikService::identiteVerrouillee(),
+                'conflit_serveur' => MikroTikService::etatConflitServeur(),
             ]);
         }
 
@@ -399,26 +445,27 @@ class PortailController extends Controller
         }
 
         return view('portail.admin', [
-            'config'        => $config,
-            'polices'       => PortailConfig::POLICES,
-            'logoUrl'       => $config['logo'] ? Storage::url($config['logo']) : '',
-            'port'          => $port,
-            'domaine'       => $domaine,
-            'ipServeur'     => $ip,
-            'ipManuelle'    => $this->reglage('portail_ip_serveur'),
-            'interfaces'    => $interfaces,
-            'urlIp'         => $ip ? 'http://' . $ip . $suffixe : null,
-            'urlNom'        => $domaine ? 'http://' . $domaine . $suffixe : null,
-            'tarifTexte'    => $tarif ? "{$tarif->montant_par_minute} Ar/min · minimum {$tarif->montant_minimum} Ar" : null,
-            'routeur'       => $this->statutRouteurSecurise(),
-            'verrou'        => MikroTikService::identiteVerrouillee(),
-            'routeurConfig' => [
+            'config'         => $config,
+            'polices'        => PortailConfig::POLICES,
+            'logoUrl'        => $config['logo'] ? Storage::url($config['logo']) : '',
+            'port'           => $port,
+            'domaine'        => $domaine,
+            'ipServeur'      => $ip,
+            'ipManuelle'     => $this->reglage('portail_ip_serveur'),
+            'interfaces'     => $interfaces,
+            'urlIp'          => $ip ? 'http://' . $ip . $suffixe : null,
+            'urlNom'         => $domaine ? 'http://' . $domaine . $suffixe : null,
+            'tarifTexte'     => $tarif ? "{$tarif->montant_par_minute} Ar/min · minimum {$tarif->montant_minimum} Ar" : null,
+            'routeur'        => $this->statutRouteurSecurise(),
+            'verrou'         => MikroTikService::identiteVerrouillee(),
+            'conflitServeur' => MikroTikService::etatConflitServeur(),
+            'routeurConfig'  => [
                 'host'                => $this->reglage('mikrotik_host'),
                 'port'                => $this->reglage('mikrotik_port'),
                 'user'                => $this->reglage('mikrotik_user'),
                 'mot_de_passe_defini' => filled($this->reglage('mikrotik_password')),
             ],
-            'sync'          => $this->etatSynchro($ip),
+            'sync'           => $this->etatSynchro($ip),
         ]);
     }
 
@@ -612,17 +659,23 @@ class PortailController extends Controller
     }
 
     /**
+     * Action explicite du gérant (« Diffuser au routeur » ou « Réinitialiser et redémarrer le HotSpot ») :
+     * revendique la propriété du routeur pour ce serveur.
+     *
      * @return array{ok:bool, message:string, avertissements:string[]}
      */
     private function synchroniserRouteurComplet(?string $ipServeur, int $port, string $domaine, bool $redemarrer): array
     {
-        $mt = MikroTikService::depuisBase(['timeout' => 8.0]);
+        $mt = MikroTikService::depuisBase([
+            'timeout'                      => 8.0,
+            'ignorer_conflit_proprietaire' => true,
+        ]);
         if (!$mt->estConfigure()) {
             return ['ok' => true, 'message' => 'Aucun routeur configuré : rien à diffuser.', 'avertissements' => []];
         }
 
         try {
-            $res = $mt->appliquerPortailComplet($ipServeur, $port, $domaine, $redemarrer);
+            $res = $mt->appliquerPortailComplet($ipServeur, $port, $domaine, $redemarrer, revendiquerPropriete: true);
         } catch (\Throwable $e) {
             Log::error('PortailController::synchroniserRouteurComplet : ' . $e->getMessage());
             $res = [
@@ -784,9 +837,6 @@ class PortailController extends Controller
             || strcasecmp($hote, ReseauService::domaineLocal()) === 0;
     }
 
-    /**
-     * Résout l'URL cible du formulaire du portail captif, sans jamais retomber sur GET /portail.
-     */
     private function resoudreUrlLoginClient(Request $request): string
     {
         $lien = $request->query('link-login-only');
@@ -834,10 +884,6 @@ class PortailController extends Controller
         ])->header('Cache-Control', 'no-store, max-age=0');
     }
 
-    /**
-     * Garde-fou anti-405 / anti-419 : si un client poste sur /portail (accès direct sans link-login-only
-     * ou routeur non configuré), on redirige proprement en 303 avec un message clair au lieu d'un 405.
-     */
     public function loginPostFallback(Request $request)
     {
         $hote       = $this->reglage('mikrotik_host');
