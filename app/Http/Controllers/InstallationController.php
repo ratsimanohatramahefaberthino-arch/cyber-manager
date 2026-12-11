@@ -8,17 +8,17 @@ use App\Models\Poste;
 use App\Services\CarnetServeur;
 use App\Services\CodeInstallation;
 use App\Services\ReseauService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
-use Carbon\Carbon;
 
 class InstallationController extends Controller
 {
-    /** Dossier PRIVÉ : storage/app/private/installateur/ */
     private const DOSSIER = 'installateur';
-    public const EXE     = 'CyberManagerInstall.exe';
+    public const EXE      = 'CyberManagerInstall.exe';
     private const GARDIEN = 'gardien.zip';
     private const WEBVIEW = 'webview2.exe';
 
@@ -27,7 +27,6 @@ class InstallationController extends Controller
         return Storage::disk('local')->path(self::DOSSIER . '/' . $f);
     }
 
-    /** Chemin tel qu'on le verrait dans l'Explorateur Windows. */
     private function cheminAffiche(string $chemin): string
     {
         return str_replace('/', DIRECTORY_SEPARATOR, $chemin);
@@ -40,10 +39,6 @@ class InstallationController extends Controller
         return AgentVersion::generale() ?? AgentVersion::pilote() ?? AgentVersion::orderByDesc('id')->first();
     }
 
-    /**
-     * Le paquet désigné par manifest.json (agent-packages) devient la version « générale » s'il est plus récent
-     * que celle publiée. Empreinte vérifiée. Les postes la reçoivent ensuite par la mise à jour automatique.
-     */
     private function inscrirePaquetDuManifeste(): void
     {
         try {
@@ -57,7 +52,7 @@ class InstallationController extends Controller
             $sha     = strtolower((string) ($m['sha256'] ?? ''));
 
             if (!preg_match('/^[0-9A-Za-z._-]{1,32}$/', $version) || $fichier === '') return;
-            if (AgentVersion::where('version', $version)->exists()) return;   // déjà connue : aucun calcul d'empreinte
+            if (AgentVersion::where('version', $version)->exists()) return;
 
             $chemin = $dossier . DIRECTORY_SEPARATOR . $fichier;
             if (!is_file($chemin)) return;
@@ -65,13 +60,14 @@ class InstallationController extends Controller
             $reel = strtolower((string) hash_file('sha256', $chemin));
             if ($sha !== '' && $reel !== $sha) {
                 Log::warning("Paquet {$fichier} ignoré : l'empreinte ne correspond pas au manifeste.");
+
                 return;
             }
 
             $generale = AgentVersion::generale();
             if ($generale && version_compare($generale->version, $version, '>=')) return;
 
-            \Illuminate\Support\Facades\DB::transaction(function () use ($version, $fichier, $reel, $chemin) {
+            DB::transaction(function () use ($version, $fichier, $reel, $chemin) {
                 AgentVersion::where('statut', 'general')->update(['statut' => 'archivee']);
                 AgentVersion::create([
                     'version'             => $version,
@@ -88,7 +84,6 @@ class InstallationController extends Controller
         }
     }
 
-    /** « 84,2 Mo » / « 320 Ko », ou null si le fichier n'existe pas. */
     private function taille(string $chemin): ?string
     {
         if ($chemin === '' || !is_file($chemin)) {
@@ -104,15 +99,41 @@ class InstallationController extends Controller
             : number_format(max($o / 1024, 1), 0, ',', ' ') . ' Ko';
     }
 
-    /** Code d'installation en clair, ou null s'il ne peut pas être lu. */
     private function codeInstallation(): ?string
     {
         try {
             return CodeInstallation::obtenir();
         } catch (\Throwable $e) {
             report($e);
+
             return null;
         }
+    }
+
+    private function nettoyerTamponsSortie(): void
+    {
+        @set_time_limit(0);
+        while (ob_get_level() > 0) {
+            @ob_end_clean();
+        }
+    }
+
+    private function repondreBinaire(string $chemin, string $nom, string $mime = 'application/octet-stream', bool $supprimerApres = false)
+    {
+        $this->nettoyerTamponsSortie();
+
+        $headers = [
+            'Content-Type'           => $mime,
+            'Cache-Control'          => 'no-store, no-transform',
+            'X-Content-Type-Options' => 'nosniff',
+        ];
+
+        $reponse = response()->download($chemin, $nom, $headers);
+        if ($supprimerApres) {
+            $reponse->deleteFileAfterSend(true);
+        }
+
+        return $reponse;
     }
 
     // ------------------------------------------------------------------
@@ -132,8 +153,7 @@ class InstallationController extends Controller
 
         $absent = 'Absent du serveur. Copiez le fichier exactement à l\'endroit indiqué ci-dessous (ou demandez à votre technicien).';
 
-        // Statistiques postes
-        $totalPostes = Poste::count();
+        $totalPostes        = Poste::count();
         $postesCetteSemaine = Poste::where('created_at', '>=', Carbon::now()->startOfWeek())->count();
 
         $fichiers = [
@@ -201,22 +221,22 @@ class InstallationController extends Controller
         ];
 
         return view('parametres.installation', [
-            'url'             => ReseauService::urlServeur($port),
-            'ips'             => ReseauService::toutes(),
-            'port'            => $port,
-            'localhost'       => in_array($request->getHost(), ['localhost', '127.0.0.1', '::1'], true),
-            'fichiers'        => $fichiers,
-            'nbManquants'     => collect($fichiers)->filter(fn ($f) => !$f['present'] && !$f['facultatif'])->count(),
-            'zipOk'           => $zipOk,
-            'peutTelecharger' => $exeOk && $zipOk,
-            'nomExe'          => self::EXE,
-            'code'            => $this->codeInstallation(),
-            'totalPostes'     => $totalPostes,
+            'url'                => ReseauService::urlServeur($port),
+            'ips'                => ReseauService::toutes(),
+            'port'               => $port,
+            'localhost'          => in_array($request->getHost(), ['localhost', '127.0.0.1', '::1'], true),
+            'fichiers'           => $fichiers,
+            'nbManquants'        => collect($fichiers)->filter(fn ($f) => !$f['present'] && !$f['facultatif'])->count(),
+            'zipOk'              => $zipOk,
+            'peutTelecharger'    => $exeOk && $zipOk,
+            'nomExe'             => self::EXE,
+            'code'               => $this->codeInstallation(),
+            'totalPostes'        => $totalPostes,
             'postesCetteSemaine' => $postesCetteSemaine,
-            'assistant'       => [
-                'maxId'        => (int) Poste::max('id'),
-                'urlPostes'    => route('parametres.installation.postes'),
-                'urlRenommer'  => route('parametres.installation.renommer', ['poste' => '__ID__']),
+            'assistant'          => [
+                'maxId'       => (int) Poste::max('id'),
+                'urlPostes'   => route('parametres.installation.postes'),
+                'urlRenommer' => route('parametres.installation.renommer', ['poste' => '__ID__']),
             ],
         ]);
     }
@@ -228,45 +248,52 @@ class InstallationController extends Controller
             return back()->withErrors(['global' => 'L\'installateur est absent du serveur. Copiez ' . self::EXE . ' ici : ' . $this->cheminAffiche($exe)]);
         }
         if (!class_exists(\ZipArchive::class)) {
-            return back()->withErrors(['global' => 'L\'extension PHP « zip » est absente : activez extension=zip dans php.ini, puis redémarrez Apache.']);
+            return back()->withErrors(['global' => 'L\'extension PHP « zip » est absente : vérifiez php.ini puis redémarrez le service Cyber Manager.']);
         }
 
-        $tmp = tempnam(sys_get_temp_dir(), 'cmi');
-        $zip = new \ZipArchive();
+        $baseTmp = tempnam(sys_get_temp_dir(), 'cmi');
+        if ($baseTmp === false) {
+            return back()->withErrors(['global' => 'Impossible de créer un fichier temporaire sur le serveur.']);
+        }
+        @unlink($baseTmp);
+        $tmpZip = $baseTmp . '.zip';
 
-        if ($zip->open($tmp, \ZipArchive::OVERWRITE) !== true) {
-            @unlink($tmp);
-            return back()->withErrors(['global' => 'Impossible de préparer le fichier à télécharger.']);
+        $zip = new \ZipArchive();
+        if ($zip->open($tmpZip, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            @unlink($tmpZip);
+
+            return back()->withErrors(['global' => 'Impossible de préparer l\'archive ZIP à télécharger.']);
         }
 
         $port   = (int) $request->getPort();
         $carnet = CarnetServeur::instantane($port > 0 ? $port : null);
 
-        $zip->addFile($exe, self::EXE);
-        // « server_url » : l'adresse proposée en premier ; « adresses » : TOUTES les adresses du serveur
-        // (le poste les essaie toutes, il n'est plus lié à une seule carte réseau).
-        $zip->addFromString('serveur.json', json_encode([
+        $okExe = $zip->addFile($exe, self::EXE);
+        $okJson = $zip->addFromString('serveur.json', json_encode([
             'server_url' => ReseauService::urlServeur($port),
             'adresses'   => $carnet['adresses'],
             'udp_port'   => $carnet['udp_port'],
             'ports'      => $carnet['ports_balayage'],
             'nom_cyber'  => CyberSetting::tous()['nom_cyber'] ?? 'Cyber Manager',
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-        $zip->addFromString('LISEZMOI.txt',
+        $okReadme = $zip->addFromString(
+            'LISEZMOI.txt',
             "1. Extrayez ce dossier (clic droit > Extraire tout) puis copiez-le sur le poste.\r\n"
             . "2. Gardez les deux fichiers ensemble dans le meme dossier.\r\n"
-            . "3. Clic droit sur " . self::EXE . " > Executer en tant qu'administrateur.\r\n"
-            . "4. Saisissez le code d'installation (page Parametres > Installation) puis cliquez sur Installer.\r\n");
+            . '3. Clic droit sur ' . self::EXE . " > Executer en tant qu'administrateur.\r\n"
+            . "4. Saisissez le code d'installation (page Parametres > Installation) puis cliquez sur Installer.\r\n"
+        );
 
-        if (!$zip->close()) {
-            @unlink($tmp);
-            return back()->withErrors(['global' => 'Impossible de finaliser le fichier à télécharger.']);
+        $ferme = $zip->close();
+        if (!$okExe || !$okJson || !$okReadme || !$ferme || !is_file($tmpZip) || (int) @filesize($tmpZip) <= 0) {
+            @unlink($tmpZip);
+
+            return back()->withErrors(['global' => 'Impossible de finaliser l\'archive ZIP (fichier incomplet).']);
         }
 
-        return response()->download($tmp, 'CyberManagerInstallateur.zip')->deleteFileAfterSend(true);
+        return $this->repondreBinaire($tmpZip, 'CyberManagerInstallateur.zip', 'application/zip', supprimerApres: true);
     }
 
-    /** Téléchargement direct (admin) du gardien, de l'écran ou de WebView2. */
     public function fichier(string $cle)
     {
         if ($cle === 'ecran') {
@@ -275,12 +302,12 @@ class InstallationController extends Controller
                 return back()->withErrors(['global' => 'Aucune version de l\'écran n\'est publiée. Envoyez-en une depuis l\'onglet Versions.']);
             }
 
-            return response()->download($v->chemin(), $v->fichier);
+            return $this->repondreBinaire($v->chemin(), $v->fichier, 'application/zip');
         }
 
-        [$chemin, $nom] = match ($cle) {
-            'gardien'  => [$this->chemin(self::GARDIEN), 'gardien.zip'],
-            'webview2' => [$this->chemin(self::WEBVIEW), 'webview2.exe'],
+        [$chemin, $nom, $mime] = match ($cle) {
+            'gardien'  => [$this->chemin(self::GARDIEN), 'gardien.zip', 'application/zip'],
+            'webview2' => [$this->chemin(self::WEBVIEW), 'webview2.exe', 'application/octet-stream'],
             default    => abort(404),
         };
 
@@ -288,10 +315,9 @@ class InstallationController extends Controller
             return back()->withErrors(['global' => "« {$nom} » est absent du serveur. Copiez-le exactement ici : " . $this->cheminAffiche($chemin)]);
         }
 
-        return response()->download($chemin, $nom);
+        return $this->repondreBinaire($chemin, $nom, $mime);
     }
 
-    /** Interrogé par l'assistant (étape « Attendre l'enregistrement »). */
     public function postes(): JsonResponse
     {
         $liste = Poste::orderByDesc('id')->limit(10)->get()->map(fn (Poste $p) => [
@@ -304,7 +330,6 @@ class InstallationController extends Controller
         return response()->json(['max_id' => (int) Poste::max('id'), 'postes' => $liste]);
     }
 
-    /** Renommage depuis l'assistant (réponse JSON, la page ne se recharge pas). */
     public function renommer(Request $request, Poste $poste): JsonResponse
     {
         $nom = Poste::nettoyerNom((string) $request->input('nom'));
@@ -320,10 +345,6 @@ class InstallationController extends Controller
 
         return response()->json(['ok' => true, 'nom' => $nom]);
     }
-
-    // ------------------------------------------------------------------
-    // Endpoints appelés par l'installateur
-    // ------------------------------------------------------------------
 
     public function info(): JsonResponse
     {
@@ -357,13 +378,16 @@ class InstallationController extends Controller
     {
         if (!$this->codeValide($request)) {
             Log::warning('Installation : code invalide pour ' . $nom . ' (' . $request->ip() . ').');
+
             return response()->json(['ok' => false, 'message' => 'Code d\'installation invalide.'], 403);
         }
         if (!is_file($chemin)) {
             return response()->json(['ok' => false, 'message' => 'Fichier indisponible sur le serveur.'], 404);
         }
 
-        return response()->download($chemin, $nom);
+        $mime = str_ends_with(strtolower($nom), '.zip') ? 'application/zip' : 'application/octet-stream';
+
+        return $this->repondreBinaire($chemin, $nom, $mime);
     }
 
     public function gardien(Request $request)

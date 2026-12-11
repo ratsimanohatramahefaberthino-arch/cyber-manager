@@ -6,15 +6,18 @@ use App\Models\Poste;
 use App\Models\Session;
 use App\Models\Voucher;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * Agrège les indicateurs essentiels du cybercafé pour le Dashboard.
- * Calculs légers et robustes, sans requêtes complexes, avec mode dégradé si le routeur est éteint.
+ * Ne bloque jamais l'affichage de la page sur une connexion MikroTik lente :
+ * s'appuie sur les caches courts et le statut unifié (Règle 4).
  */
 class DashboardService
 {
     public function __construct(
-        private MikroTikService $mikroTik,
+        private MikroTikStatusService $mikroTikStatus,
+        private WifiSessionService $wifiSessions,
     ) {
     }
 
@@ -30,9 +33,6 @@ class DashboardService
         ];
     }
 
-    /**
-     * Chiffre d'affaires et encaissements du jour.
-     */
     private function getRecetteJour(): array
     {
         $debutJour = Carbon::today();
@@ -53,11 +53,10 @@ class DashboardService
         ];
     }
 
-    /**
-     * État des postes PC en direct.
-     */
     private function getPosteStats(): array
     {
+        $delai = Poste::delaiHorsLigne();
+
         $total = Poste::count();
         $occupes = Poste::where('actif', true)
             ->whereIn('etat', ['occupe', 'en_utilisation'])
@@ -69,9 +68,9 @@ class DashboardService
             ->where('etat', 'suspendu')
             ->count();
         $horsLigne = Poste::where('actif', true)
-            ->where(function ($q) {
+            ->where(function ($q) use ($delai) {
                 $q->whereNull('dernier_heartbeat')
-                  ->orWhere('dernier_heartbeat', '<', now()->subSeconds(Poste::DELAI_HORS_LIGNE));
+                  ->orWhere('dernier_heartbeat', '<', now()->subSeconds($delai));
             })
             ->count();
 
@@ -87,31 +86,20 @@ class DashboardService
         ];
     }
 
-    /**
-     * Activité Wi-Fi en direct (clients actifs).
-     */
     private function getWifiStats(): array
     {
         $sessionsEnCours = Session::where('type_session', 'wifi')
             ->whereIn('etat', ['en_cours', 'en_pause'])
             ->count();
 
-        $actifsRouteur = 0;
-        try {
-            $actives = $this->mikroTik->listHotspotActive();
-            $actifsRouteur = is_array($actives) ? count($actives) : 0;
-        } catch (\Throwable) {
-            $actifsRouteur = $sessionsEnCours;
-        }
+        $macs = $this->wifiSessions->macsEncoreActives();
+        $actifsRouteur = is_array($macs) ? count($macs) : $sessionsEnCours;
 
         return [
             'clients_actifs' => max($sessionsEnCours, $actifsRouteur),
         ];
     }
 
-    /**
-     * Vouchers et tickets d'accès Wi-Fi.
-     */
     private function getVoucherStats(): array
     {
         return [
@@ -120,9 +108,6 @@ class DashboardService
         ];
     }
 
-    /**
-     * Les 5 dernières sessions pour un aperçu rapide.
-     */
     private function getDernieresSessions(): array
     {
         return Session::with(['poste'])
@@ -135,41 +120,28 @@ class DashboardService
                     : ($s->client_mac ? 'Wi-Fi (' . substr($s->client_mac, -5) . ')' : 'Client Wi-Fi');
 
                 return [
-                    'id'          => $s->id,
-                    'nom'         => $nom,
-                    'type'        => $s->type_session,
-                    'etat'        => $s->etat,
-                    'montant'     => (int) ($s->montant_total ?? 0),
-                    'duree_min'   => max(1, (int) round($s->secondesConsommees() / 60)),
+                    'id'            => $s->id,
+                    'nom'           => $nom,
+                    'type'          => $s->type_session,
+                    'etat'          => $s->etat,
+                    'montant'       => (int) ($s->montant_total ?? 0),
+                    'duree_min'     => max(1, (int) round($s->secondesConsommees() / 60)),
                     'date_formatee' => $s->date_heure_debut?->locale('fr')->diffForHumans() ?? '—',
                 ];
             })
             ->toArray();
     }
 
-    /**
-     * Statut de la liaison MikroTik.
-     */
     private function getMikroTikStatus(): array
     {
-        try {
-            $info = $this->mikroTik->testConnection();
+        $s = $this->mikroTikStatus->obtenir();
 
-            return [
-                'connecte' => true,
-                'identity' => $info['identity'] ?? 'MikroTik',
-                'version'  => $info['version'] ?? '',
-                'board'    => $info['board_name'] ?? '',
-                'erreur'   => null,
-            ];
-        } catch (\Throwable $e) {
-            return [
-                'connecte' => false,
-                'identity' => null,
-                'version'  => null,
-                'board'    => null,
-                'erreur'   => $e->getMessage(),
-            ];
-        }
+        return [
+            'connecte' => (bool) ($s['connecte'] ?? false),
+            'identity' => $s['identity'] ?? null,
+            'version'  => $s['version'] ?? '',
+            'board'    => $s['model'] ?? '',
+            'erreur'   => $s['erreur'] ?? null,
+        ];
     }
 }

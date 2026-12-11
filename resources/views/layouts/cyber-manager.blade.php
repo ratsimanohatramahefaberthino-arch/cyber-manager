@@ -8,7 +8,7 @@
     <title>{{ $title ?? 'Cyber Manager' }}</title>
 
     <style>[x-cloak]{display:none !important}</style>
-    
+
     <script>
         if (localStorage.getItem('cm_theme') === 'dark') {
             document.documentElement.classList.add('dark');
@@ -42,15 +42,25 @@
 
         window.mikrotikStatut = function (url) {
             return {
-                etat: 'chargement', env: '', titre: 'Vérification…',
+                etat: 'chargement',
+                libelle: 'Vérification…',
+                titre: 'Vérification…',
                 async charger() {
                     try {
                         const r = await fetch(url, { headers: { 'Accept': 'application/json' } });
                         const d = await r.json();
-                        this.etat = d.connecte ? 'ok' : 'ko';
-                        this.env = '';
-                        this.titre = d.connecte ? (d.identity || '') + ' · RouterOS ' + (d.version || '') : (d.erreur || 'Injoignable');
-                    } catch (e) { this.etat = 'ko'; this.titre = 'Statut indisponible'; }
+                        this.etat = d.etat || (d.connecte ? 'ok' : 'ko');
+                        this.libelle = d.libelle || (d.connecte ? 'MikroTik connecté' : 'Routeur injoignable');
+                        if (d.etat === 'ok') {
+                            this.titre = [d.identity, d.version ? 'RouterOS ' + d.version : null, d.serial ? 'S/N ' + d.serial : null].filter(Boolean).join(' · ');
+                        } else {
+                            this.titre = d.erreur || this.libelle;
+                        }
+                    } catch (e) {
+                        this.etat = 'ko';
+                        this.libelle = 'Routeur injoignable';
+                        this.titre = 'Statut indisponible';
+                    }
                 },
                 init() { this.charger(); setInterval(() => this.charger(), 30000); },
             };
@@ -79,7 +89,6 @@
     $cyber = \App\Models\CyberSetting::tous();
     $estAdmin = Auth::user()?->estAdmin() ?? false;
 
-    // AJOUTE CETTE LIGNE ICI :
     $revisionActive = request()->routeIs('dashboard', 'postes.*', 'wifi.*', 'hotspot.*', 'sessions.*', 'historique.*', 'statistiques.*');
 
     $liens = [
@@ -93,7 +102,6 @@
     ];
 
     if ($estAdmin) {
-        // « parametres.profil » commence par « parametres. » : on l'exclut pour que seul « Mon Profil » s'allume sur cette page
         $liens[] = [
             'route'   => 'parametres.index',
             'motif'   => ['parametres.*', 'enregistrement.*', 'portail.*'],
@@ -103,18 +111,21 @@
         ];
     }
 
-    // « Mon Profil » pour TOUS les rôles (l'administrateur change aussi son mot de passe ici)
     $liens[] = ['route' => 'profile.edit', 'motif' => ['profile.*', 'parametres.profil'], 'label' => 'Mon Profil', 'icone' => 'pencil'];
 
     $enParametres = $estAdmin && request()->routeIs('parametres.*', 'enregistrement.*', 'portail.*', 'incidents.*') && !request()->routeIs('parametres.profil', 'profile.*');
-    
+
     try {
         $nbConflits = $estAdmin ? \App\Models\Poste::whereNotNull('conflit_identite_at')->count() : 0;
     } catch (\Throwable) {
         $nbConflits = 0;
     }
 
-    $routeurConfigure = filled(\App\Models\CyberSetting::reseau('mikrotik_host'));
+    try {
+        $routeurConfigure = filled(\App\Models\CyberSetting::reseau('mikrotik_host'));
+    } catch (\Throwable) {
+        $routeurConfigure = false;
+    }
 @endphp
 
 <body x-data="cmSidebar()" class="h-full overflow-hidden bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
@@ -224,14 +235,19 @@
                         </a>
                     @endif
 
-                    {{-- Statut réseau propre pour soutenance : plus aucun mot 'TEST' --}}
                     @if($routeurConfigure)
-                        <div x-data="mikrotikStatut('{{ route('mikrotik.statut') }}')" :title="titre"
-                             class="hidden items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium sm:flex"
-                             :class="{ 'border-emerald-200 bg-emerald-50 text-emerald-700': etat === 'ok', 'border-amber-200 bg-amber-50 text-amber-700': etat === 'ko', 'border-slate-200 bg-slate-50 text-slate-500': etat === 'chargement' }">
-                            <span x-text="etat === 'ko' ? '○' : '●'"></span>
-                            <span x-text="etat === 'ok' ? 'MikroTik connecté' : (etat === 'ko' ? 'Routeur injoignable' : 'Vérification…')"></span>
-                        </div>
+                        <a href="{{ $estAdmin ? route('portail.admin', ['onglet' => 'reseau']) : '#' }}"
+                           x-data="mikrotikStatut('{{ route('mikrotik.statut') }}')" :title="titre"
+                           class="hidden items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition sm:flex"
+                           :class="{
+                                'border-emerald-200 bg-emerald-50 text-emerald-700': etat === 'ok',
+                                'border-amber-200 bg-amber-50 text-amber-800': etat === 'non_verrouille' || etat === 'ko',
+                                'border-rose-200 bg-rose-50 text-rose-700': etat === 'conflit',
+                                'border-slate-200 bg-slate-50 text-slate-500': etat === 'chargement'
+                           }">
+                            <span x-text="etat === 'ko' ? '○' : (etat === 'conflit' ? '🛑' : (etat === 'non_verrouille' ? '⚠' : '●'))"></span>
+                            <span x-text="libelle"></span>
+                        </a>
                     @else
                         <div class="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 sm:flex" title="Gestion autonome des postes clients sur le réseau local">
                             <span>●</span>
@@ -300,7 +316,6 @@
                 var d = await r.json();
                 if (derniere !== null && d.rev !== derniere) {
                     window.dispatchEvent(new CustomEvent('cm-revision'));
-                    // Page qui se rafraîchit seule : rien à afficher. Sinon : bandeau (sauf après une action de CET écran).
                     if (!window.cmRevisionGere && Date.now() - (window.__cmDernierPost || 0) > 5000) montrer();
                 }
                 derniere = d.rev;

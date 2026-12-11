@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\CyberSetting;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * Service Réseau dynamique : zéro IP, zéro masque, zéro nom en dur.
@@ -10,20 +11,20 @@ use App\Models\CyberSetting;
  * Détection (indépendante de la langue de Windows) :
  *   - adresses + masques réels : net_get_interfaces() ;
  *   - passerelle par carte : « route print » (colonnes numériques, aucun accent à interpréter) ;
- *   - adresses MAC & repli : ipconfig /all (extraction indépendante de la langue sur motif XX-XX-XX-XX-XX-XX).
+ *   - adresses MAC & repli : ipconfig /all (extraction indépendante de la langue sur motif XX-XX-XX-XX-XX-XX) ;
+ *   - cache inter-requêtes (15 s) pour éviter de lancer route/ipconfig à chaque chargement de page.
  */
 class ReseauService
 {
-    /** Nom d'accès local proposé tant que le gérant n'en a pas choisi un (modifiable, mémorisé dans cyber_settings). */
     public const DOMAINE_PAR_DEFAUT = 'cyber.lan';
 
     private const CARTES_IGNOREES = '/vEthernet|VirtualBox|VMware|Hyper-V|WSL|Loopback|Bluetooth|Tailscale|ZeroTier|Docker|Npcap|TAP-/i';
-    private const DUREE_MEMO = 20;
+    private const DUREE_MEMO = 15;
+    private const CLE_CACHE  = 'reseau.interfaces.v2';
 
     private static ?array $memo = null;
     private static int $memoAt = 0;
 
-    /** Nom d'accès local du cyber (réglage du gérant, sinon valeur par défaut unique). */
     public static function domaineLocal(): string
     {
         try {
@@ -41,12 +42,41 @@ class ReseauService
     // ------------------------------------------------------------------
 
     /** @return array<int, array{nom:string, ip:string, masque:?string, passerelle:?string, mac:?string}> */
-    public static function interfaces(): array
+    public static function interfaces(bool $rafraichir = false): array
     {
-        if (self::$memo !== null && (time() - self::$memoAt) < self::DUREE_MEMO) {
+        if (!$rafraichir && self::$memo !== null && (time() - self::$memoAt) < self::DUREE_MEMO) {
             return self::$memo;
         }
 
+        if (!$rafraichir) {
+            try {
+                $enCache = Cache::get(self::CLE_CACHE);
+                if (is_array($enCache) && $enCache !== []) {
+                    self::$memo   = $enCache;
+                    self::$memoAt = time();
+
+                    return $enCache;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        $cartes = self::lireInterfacesReelles();
+
+        self::$memo   = $cartes;
+        self::$memoAt = time();
+
+        try {
+            Cache::put(self::CLE_CACHE, $cartes, self::DUREE_MEMO);
+        } catch (\Throwable) {
+        }
+
+        return $cartes;
+    }
+
+    /** @return array<int, array{nom:string, ip:string, masque:?string, passerelle:?string, mac:?string}> */
+    private static function lireInterfacesReelles(): array
+    {
         $passerelles = self::passerellesParCarte();
         $cartes      = [];
 
@@ -66,7 +96,6 @@ class ReseauService
                 $cartes[]        = $c;
             }
         } elseif (!empty($cartes) && strtoupper(substr(PHP_OS, 0, 3)) === 'WIN') {
-            // Complète les adresses MAC si net_get_interfaces() ne les expose pas sous Windows
             $manqueMac = false;
             foreach ($cartes as $c) {
                 if (empty($c['mac'])) {
@@ -101,9 +130,6 @@ class ReseauService
             } catch (\Throwable) {
             }
         }
-
-        self::$memo   = $cartes;
-        self::$memoAt = time();
 
         return $cartes;
     }
@@ -159,7 +185,6 @@ class ReseauService
         return iconv('UTF-8', 'UTF-8//IGNORE', $utf8) ?: preg_replace('/[^\x20-\x7E]/', '', $str);
     }
 
-    /** Adresses + masques réels (+ MAC si disponible), sans passer par un programme externe. */
     private static function adressesBrutes(): array
     {
         $liste = [];
@@ -193,10 +218,6 @@ class ReseauService
         return array_values($liste);
     }
 
-    /**
-     * Routes par défaut actives : [ [passerelle, ip de la carte, métrique], … ].
-     * « route print » est numérique : « 0.0.0.0  0.0.0.0  <passerelle>  <ip carte>  <métrique> ».
-     */
     private static function routesParDefaut(): array
     {
         $sortie = self::executer('route print -4 0.0.0.0');
@@ -219,7 +240,7 @@ class ReseauService
         return $routes;
     }
 
-    /** @return array<string,string> ip de la carte => passerelle (métrique la plus basse) */
+    /** @return array<string,string> */
     private static function passerellesParCarte(): array
     {
         $routes = self::routesParDefaut();
@@ -247,7 +268,7 @@ class ReseauService
         }
     }
 
-    /** @return array<string, string> [ip => MAC] */
+    /** @return array<string, string> */
     private static function macsParIpWindows(): array
     {
         $res = [];
@@ -321,9 +342,6 @@ class ReseauService
         return array_values(array_unique($ips));
     }
 
-    /**
-     * Adresses à tester pour retrouver le routeur. Aucun sous-réseau en dur : tout est dérivé des cartes réelles.
-     */
     public static function candidatsPasserelles(): array
     {
         $candidats = [];
@@ -358,17 +376,12 @@ class ReseauService
     }
 
     /**
-     * Liste détaillée et dédupliquée des routeurs candidats avec la carte réseau associée.
-     *
-     * @return array<int, array{
-     *   ip:string, source:string, est_passerelle_reelle:bool,
-     *   carte_nom:?string, ip_locale:?string, mac_locale:?string
-     * }>
+     * Liste détaillée et dédupliquée des routeurs candidats (rafraîchit toujours les interfaces réelles).
      */
     public static function candidatsRouteurs(): array
     {
         $parIp   = [];
-        $cartes  = self::interfaces();
+        $cartes  = self::interfaces(rafraichir: true);
         $ajouter = function (?string $ip, string $source, bool $estPasserelleReelle, ?array $carte = null) use (&$parIp): void {
             if ($ip === null || !self::valide($ip)) {
                 return;
@@ -446,8 +459,6 @@ class ReseauService
     }
 
     /**
-     * Sonde TCP précise : distingue port ouvert, refus immédiat (TCP RST / HotSpot / service fermé), et timeout.
-     *
      * @return array{ouvert:bool, statut:string, errno:int, ip_locale:?string}
      */
     public static function sonderTcp(string $ip, int $port = 8728, float $timeout = 0.5): array
@@ -474,7 +485,6 @@ class ReseauService
             ];
         }
 
-        // 10061 = Windows WSAECONNREFUSED, 111 = Linux ECONNREFUSED (TCP RST reçu)
         if (in_array((int) $errno, [10061, 111], true)) {
             return ['ouvert' => false, 'statut' => 'refuse', 'errno' => (int) $errno, 'ip_locale' => null];
         }
@@ -486,9 +496,6 @@ class ReseauService
         return ['ouvert' => false, 'statut' => 'timeout', 'errno' => (int) $errno, 'ip_locale' => null];
     }
 
-    /**
-     * Détecte si un portail HotSpot MikroTik répond sur le port 64873 (ou 80) alors que l'API 8728 est refusée.
-     */
     public static function sonderHotspotHttp(string $ip, float $timeout = 0.5): bool
     {
         if (!self::valide($ip)) {
@@ -591,7 +598,6 @@ class ReseauService
             && $ip !== '0.0.0.0';
     }
 
-    /** Sans masque connu on ne devine rien : faux (jamais de /24 supposé). */
     public static function memeReseau(string $ipA, string $ipB, ?string $masque = null): bool
     {
         if ($masque === null || $masque === '') return false;
@@ -605,10 +611,7 @@ class ReseauService
         return ($a & $m) === ($b & $m);
     }
 
-    /**
-     * Adresses IPv4 de ce PC, de façon déterministe.
-     * @return string[]
-     */
+    /** @return string[] */
     public static function ordonnees(?string $enPremier = null): array
     {
         $ips = self::toutes();
@@ -641,7 +644,6 @@ class ReseauService
         );
     }
 
-    /** Utilisée par InstallationController et EnregistrementController. */
     public static function urlServeur(?int $port = null): string
     {
         $requete = function_exists('request') ? request() : null;

@@ -17,30 +17,22 @@ use Illuminate\Support\Facades\Log;
  *  - Événement B : le serveur redémarre après une coupure   → traiterDemarrageServeur()
  *
  * Invariant : le client n'est jamais facturé pour le temps où le poste (ou le serveur)
- * était éteint.
+ * était éteint ; aucune fausse alerte n'est créée s'il n'y avait aucune session en cours.
  */
 class ResilienceService
 {
-    public const CLE_ALIVE           = 'serveur.alive_at';          // epoch du dernier pouls du serveur
-    public const CLE_DEMARRE         = 'serveur.demarre_at';        // epoch du dernier démarrage traité
-    public const CLE_ARRET_PROPRE    = 'serveur.arret_propre';      // '1' si le service a signalé un arrêt contrôlé
-    public const CLE_HORLOGE_BLOQUEE = 'serveur.horloge_bloquee';   // '1' tant que le gérant n'a pas confirmé l'heure
+    public const CLE_ALIVE           = 'serveur.alive_at';
+    public const CLE_DEMARRE         = 'serveur.demarre_at';
+    public const CLE_ARRET_PROPRE    = 'serveur.arret_propre';
+    public const CLE_HORLOGE_BLOQUEE = 'serveur.horloge_bloquee';
 
-    /** Écart (s) au-delà duquel le serveur est considéré comme ayant été arrêté. */
     public const SEUIL_ARRET_SECONDES = 30;
-
-    /** Écart (jours) jugé aberrant : l'horloge est à vérifier avant tout calcul. */
     public const ECART_ABERRANT_JOURS = 7;
 
     public function __construct(private PosteSessionService $sessions)
     {
     }
 
-    // ------------------------------------------------------------------
-    // Garde d'horloge
-    // ------------------------------------------------------------------
-
-    /** Vrai tant que l'horloge est suspecte : aucune clôture ni gel automatique. */
     public static function horlogeBloquee(): bool
     {
         try {
@@ -50,7 +42,6 @@ class ResilienceService
         }
     }
 
-    /** Action du gérant : « L'heure est correcte, continuer ». */
     public function confirmerHorloge(): void
     {
         CyberSetting::definir(self::CLE_HORLOGE_BLOQUEE, '0');
@@ -58,32 +49,23 @@ class ResilienceService
         Log::info('Horloge confirmée par le gérant : automatismes rétablis.');
     }
 
-    // ------------------------------------------------------------------
-    // Pouls du serveur (toutes les 10 s, via serveur:pulse)
-    // ------------------------------------------------------------------
-
     public function pulse(): void
     {
         $maintenant = now()->getTimestamp();
         $vu         = (int) (CyberSetting::reseau(self::CLE_ALIVE) ?? 0);
 
-        // Horloge revenue en arrière : on ne piétine pas la preuve du dernier signe de vie.
         if ($vu > 0 && $maintenant < $vu - 5 && ParametresResilience::horlogeGardeActive()) {
             if (!self::horlogeBloquee()) {
                 CyberSetting::definir(self::CLE_HORLOGE_BLOQUEE, '1');
                 Log::warning('Horloge du serveur revenue en arrière : automatismes suspendus jusqu\'à confirmation du gérant.');
             }
+
             return;
         }
 
         CyberSetting::definir(self::CLE_ALIVE, (string) $maintenant);
     }
 
-    // ------------------------------------------------------------------
-    // Fenêtre de reconnexion après redémarrage du serveur
-    // ------------------------------------------------------------------
-
-    /** Pendant cette fenêtre : aucune clôture ni abandon automatique (les PC mettent du temps à revenir). */
     public function fenetreReconnexionActive(): bool
     {
         $debut = (int) (CyberSetting::reseau(self::CLE_DEMARRE) ?? 0);
@@ -94,14 +76,10 @@ class ResilienceService
         return now()->getTimestamp() < $debut + ParametresResilience::fenetreReconnexionMinutes() * 60;
     }
 
-    // ------------------------------------------------------------------
-    // Événement B : redémarrage du serveur (appelé par serveur:demarrage, AVANT le serveur web)
-    // ------------------------------------------------------------------
-
     /**
      * @return array{type:string, incident_id:?int, sessions_figees:int, montant_fige:int, ecart_secondes:int}
      */
-public function traiterDemarrageServeur(): array
+    public function traiterDemarrageServeur(): array
     {
         $now        = now();
         $maintenant = $now->getTimestamp();
@@ -119,6 +97,7 @@ public function traiterDemarrageServeur(): array
             if ($alive <= 0) {
                 $this->marquerDemarrage($maintenant);
                 $bilan['type'] = 'premier_demarrage';
+
                 return $bilan;
             }
 
@@ -145,29 +124,37 @@ public function traiterDemarrageServeur(): array
                 Log::warning("Démarrage : horloge suspecte (écart {$ecart} s). Automatismes suspendus.");
                 $bilan['type']        = 'horloge_suspecte';
                 $bilan['incident_id'] = $incident->id;
+
                 return $bilan;
             }
 
             // 2) Redémarrage rapide : rien à figer
             if ($ecart <= self::SEUIL_ARRET_SECONDES) {
                 $this->marquerDemarrage($maintenant);
+
                 return $bilan;
             }
 
-            // 3) Coupure : figer les sessions en cours sans jamais lever d'exception bloquante
+            // 3) Vérifier s'il y a de vraies sessions actives à protéger
             $enCours = Session::query()
                 ->where('etat', 'en_cours')
                 ->whereNotNull('poste_id')
                 ->with('poste')
                 ->get();
 
-            $bilan['type'] = 'coupure_serveur';
-
-            if ($enCours->isEmpty() && $arretPropre) {
+            // Si aucune session payante n'était en cours, aucun incident client n'est à déclarer
+            // (évite les faux bandeaux « Coupure détectée » après un arrêt PC/redémarrage sans client).
+            if ($enCours->isEmpty()) {
                 $this->marquerDemarrage($maintenant);
                 $bilan['type'] = 'arret_sans_session';
+                if (!$arretPropre) {
+                    Log::info("Démarrage après {$ecart} s d'arrêt (aucune session poste en cours : aucun incident déclaré).");
+                }
+
                 return $bilan;
             }
+
+            $bilan['type'] = 'coupure_serveur';
 
             $incident = $this->creerIncident(Incident::TYPE_COUPURE_SERVEUR, "serveur:{$derniereVie}", $debut, $now, [
                 'arret_propre'   => $arretPropre,
@@ -210,7 +197,7 @@ public function traiterDemarrageServeur(): array
             $bilan['sessions_figees'] = $figees->count();
             $bilan['montant_fige']    = $montant;
         } catch (\Throwable $e) {
-            Log::error("Erreur non bloquante dans traiterDemarrageServeur : " . $e->getMessage());
+            Log::error('Erreur non bloquante dans traiterDemarrageServeur : ' . $e->getMessage());
             $this->marquerDemarrage($maintenant);
             $bilan['type'] = 'erreur_recuperee';
         }
@@ -218,14 +205,6 @@ public function traiterDemarrageServeur(): array
         return $bilan;
     }
 
-    // ------------------------------------------------------------------
-    // Événement A : un poste seul tombe (appelé par postes:maintenance)
-    // ------------------------------------------------------------------
-
-    /**
-     * Fige rétroactivement la session « en cours » d'un poste injoignable depuis plus que le délai
-     * d'injoignabilité, puis coupe son accès Internet.
-     */
     public function figerPosteInjoignable(Poste $poste): ?Session
     {
         if (self::horlogeBloquee()) {
@@ -243,7 +222,7 @@ public function traiterDemarrageServeur(): array
 
             $dernier = $p->dernier_heartbeat;
             if ($dernier !== null && $dernier->gt(now()->subSeconds($delai))) {
-                return null;   // revenu entre-temps
+                return null;
             }
 
             $debut = $s->date_heure_debut ?? now();
@@ -280,10 +259,6 @@ public function traiterDemarrageServeur(): array
         return $session;
     }
 
-    // ------------------------------------------------------------------
-    // Outils internes
-    // ------------------------------------------------------------------
-
     private function marquerDemarrage(int $maintenant): void
     {
         CyberSetting::definir(self::CLE_DEMARRE, (string) $maintenant);
@@ -304,7 +279,6 @@ public function traiterDemarrageServeur(): array
         ]);
     }
 
-    /** Carbon 3 renvoie de l'UTC par défaut : on impose le fuseau de l'application. */
     private function depuisTimestamp(int $ts): Carbon
     {
         return Carbon::createFromTimestamp($ts, config('app.timezone'));

@@ -8,30 +8,32 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-// Pouls du serveur : dernier signe de vie, base de la détection de coupure (résilience)
+// Pouls du serveur : prioritaire, jamais ralenti par les tâches réseau (Règle 4)
 Schedule::command('serveur:pulse')->everyTenSeconds();
 
-// Synchronise les sessions Wi-Fi depuis le MikroTik, toutes les 5 secondes,
-// même si aucune page n'est ouverte. Le verrou est dans WifiSessionService.
+// Synchronise les sessions Wi-Fi depuis le MikroTik en arrière-plan
 Schedule::command('wifi:sync-sessions')
     ->everyFiveSeconds()
-    ->withoutOverlapping(2);
+    ->withoutOverlapping(2)
+    ->runInBackground();
 
-// Expire les vouchers dépassés et réapprovisionne le pool de temporaires
+// Expire les vouchers dépassés et réapprovisionne le pool de temporaires en arrière-plan
 Schedule::command('vouchers:reapprovisionner')
     ->everyFiveMinutes()
-    ->withoutOverlapping();
+    ->withoutOverlapping()
+    ->runInBackground();
 
-// Maintenance des postes : expiration des forfaits, gel des postes injoignables, abandon des sessions figées
+// Maintenance des postes : expiration des forfaits, gel des postes injoignables
 Schedule::command('postes:maintenance')->everyTenSeconds();
 
-// Accès Internet des postes : réconciliation avec le routeur
-Schedule::command('postes:maintenance --reseau')->everyThirtySeconds();
+// Accès Internet des postes : réconciliation réseau non bloquante
+Schedule::command('postes:maintenance --reseau')
+    ->everyThirtySeconds()
+    ->withoutOverlapping(2)
+    ->runInBackground();
 
-// Réconciliation continue du portail captif et des adresses IP avec le routeur (Walled Garden, DNS, redirection)
+// Réconciliation continue du portail captif et des adresses IP avec le routeur
 Schedule::command('portail:reconcilier')
     ->everyMinute()
-    ->withoutOverlapping(5);
-
-// RETIRÉ : « sessions:expire » (ancien moteur SessionService). Il contredisait le nouveau moteur
-// (ignore les temps de coupure, état « expiree » inconnu, remise à zéro de duree_consommee).
+    ->withoutOverlapping(5)
+    ->runInBackground();

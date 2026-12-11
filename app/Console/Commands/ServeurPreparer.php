@@ -13,24 +13,17 @@ use Illuminate\Console\Command;
 use RuntimeException;
 
 /**
- * Prépare le moteur d'exécution autonome (Caddy + pool php-cgi). À lancer MOTEUR ARRÊTÉ (le service Windows le fera).
- *
- *  1. contrôle le bundle (caddy.exe, php-cgi.exe) et lance de vrais tests dessus ;
- *  2. choisit les ports par test réel (HTTP puis FastCGI) ;
- *  3. génère le Caddyfile, le fait valider par Caddy, l'écrit de façon atomique ;
- *  4. écrit ports.json (source de vérité du service Windows) EN DERNIER.
- *
- * En cas d'erreur, RIEN n'est écrit : le dernier état valide reste en place.
+ * Prépare le moteur d'exécution autonome (Caddy + pool php-cgi).
+ * Optimisé pour un démarrage rapide : vérifie php-cgi, extensions, autoload et OPcache
+ * en un seul test combiné, et active OPcache sur les workers dès que php_opcache.dll est présent.
  */
 class ServeurPreparer extends Command
 {
-    /** Extensions exigées de php-cgi (« openssl » : chiffrement de Laravel, APP_KEY). */
-    private const EXTENSIONS_REQUISES = ['pdo_sqlite', 'curl', 'mbstring', 'sockets', 'fileinfo', 'openssl'];
+    private const EXTENSIONS_REQUISES = ['pdo_sqlite', 'curl', 'mbstring', 'sockets', 'fileinfo', 'openssl', 'zip'];
 
     private const PHP_MINIMUM = '8.2.0';
 
-    /** Un worker php-cgi se termine proprement après ce nombre de requêtes (le service le relance) : évite les fuites mémoire. */
-    private const FCGI_MAX_REQUESTS = '500';
+    private const FCGI_MAX_REQUESTS   = '500';
     private const UPLOAD_MAX_FILESIZE = '12M';
     private const POST_MAX_SIZE       = '14M';
 
@@ -71,7 +64,6 @@ class ServeurPreparer extends Command
         $phpCgi         = $etat->cheminPhpCgi();
         $racinePublique = realpath(public_path()) ?: public_path();
 
-        // 1. Bundle et tests réels des programmes
         $caddyPresent = is_file($caddy);
         $phpPresent   = is_file($phpCgi);
 
@@ -88,18 +80,17 @@ class ServeurPreparer extends Command
         if ($caddyPresent) {
             $this->testerCaddy($caddy, $bilan);
         }
+
+        $opcacheDejaActif = false;
         if ($phpPresent) {
-            $this->testerPhpCgi($phpCgi, $bilan);
-            $this->verifierLimitesEnvoi($phpCgi, $bilan);
+            $opcacheDejaActif = $this->testerPhpCgiCombine($phpCgi, $bilan);
         }
 
-        // 2. Cartes réseau (information : Caddy écoute sur toutes)
-        $interfaces = ReseauService::toutes();
+        $interfaces = ReseauService::interfaces(rafraichir: true);
         if ($interfaces === []) {
             $bilan['avertissements'][] = 'Aucune carte réseau détectée : le serveur écoutera quand même sur toutes les interfaces.';
         }
 
-        // 3. Ports
         $precedent = $etat->lire();
 
         try {
@@ -110,7 +101,7 @@ class ServeurPreparer extends Command
                 $httpImpose
             );
 
-            $nombre = $workersImpose ?? $ports->nombreWorkers(ParametresMoteur::workersAuto(), ParametresMoteur::workersNombre());
+            $nombre  = $workersImpose ?? $ports->nombreWorkers(ParametresMoteur::workersAuto(), ParametresMoteur::workersNombre());
             $fastcgi = $ports->choisirFastcgi($nombre, [$http['port']], $precedent['fastcgi_ports'] ?? []);
         } catch (\Throwable $e) {
             $bilan['erreurs'][] = $e->getMessage();
@@ -124,15 +115,21 @@ class ServeurPreparer extends Command
             $bilan['avertissements'][] = "Le port préféré est occupé : le port {$http['port']} sera utilisé. Les postes suivront grâce à la découverte automatique.";
         }
 
-        // 4. Caddyfile : validation par Caddy lui-même
+        $ips = [];
+        foreach ($interfaces as $c) {
+            if (!empty($c['ip'])) {
+                $ips[] = $c['ip'];
+            }
+        }
+        $ips = array_values(array_unique($ips));
+
         $contenu = null;
         if ($caddyPresent) {
             $contenu = $this->choisirCaddyfile($generateur, $caddy, $http['port'], $fastcgi, $racinePublique, $etat, $simuler, $bilan);
         }
 
-        // 5. Écriture (Caddyfile d'abord, ports.json en dernier)
         if ($bilan['erreurs'] === [] && $contenu !== null) {
-            $nouveau = $this->construireEtat($etat, $http, $fastcgi, $interfaces, $caddy, $phpCgi, $racinePublique, $contenu);
+            $nouveau = $this->construireEtat($etat, $http, $fastcgi, $ips, $caddy, $phpCgi, $racinePublique, $contenu, $opcacheDejaActif);
 
             $bilan['modifie'] = $precedent === null || $this->sansHorodatage($precedent) !== $this->sansHorodatage($nouveau);
             $bilan['etat']    = $nouveau;
@@ -153,11 +150,6 @@ class ServeurPreparer extends Command
         return $this->terminer($bilan);
     }
 
-    // ------------------------------------------------------------------
-    // Caddyfile
-    // ------------------------------------------------------------------
-
-    /** Essaie le profil robuste puis le profil minimal ; renvoie le contenu validé (ou null avec une erreur). */
     private function choisirCaddyfile(GenerateurCaddyfile $generateur, string $caddy, int $portHttp, array $fastcgi, string $racine, EtatMoteur $etat, bool $simuler, array &$bilan): ?string
     {
         $journalReel       = $etat->dossierLogs() . DIRECTORY_SEPARATOR . 'caddy.log';
@@ -166,8 +158,7 @@ class ServeurPreparer extends Command
 
         foreach ([true, false] as $robuste) {
             try {
-                $contenu = $generateur->generer($portHttp, $fastcgi, $racine, $journalReel, $robuste);
-                // En simulation, on valide avec un journal temporaire pour ne rien créer dans ProgramData.
+                $contenu  = $generateur->generer($portHttp, $fastcgi, $racine, $journalReel, $robuste);
                 $aValider = $simuler
                     ? $generateur->generer($portHttp, $fastcgi, $racine, $journalValidation, $robuste)
                     : $contenu;
@@ -195,14 +186,10 @@ class ServeurPreparer extends Command
         }
 
         $bilan['tests']['caddyfile'] = ['ok' => false];
-        $bilan['erreurs'][] = 'Le Caddyfile est refusé par Caddy : ' . $derniereErreur;
+        $bilan['erreurs'][]          = 'Le Caddyfile est refusé par Caddy : ' . $derniereErreur;
 
         return null;
     }
-
-    // ------------------------------------------------------------------
-    // Tests des programmes du bundle
-    // ------------------------------------------------------------------
 
     private function testerCaddy(string $caddy, array &$bilan): void
     {
@@ -210,7 +197,7 @@ class ServeurPreparer extends Command
 
         if ($r['code'] !== 0) {
             $bilan['tests']['caddy'] = ['ok' => false];
-            $bilan['erreurs'][] = 'caddy.exe ne démarre pas : ' . $this->extrait($r);
+            $bilan['erreurs'][]      = 'caddy.exe ne démarre pas : ' . $this->extrait($r);
 
             return;
         }
@@ -218,126 +205,161 @@ class ServeurPreparer extends Command
         $bilan['tests']['caddy'] = ['ok' => true, 'version' => trim(strtok($r['sortie'], "\n") ?: '')];
     }
 
-    private function testerPhpCgi(string $phpCgi, array &$bilan): void
+    /**
+     * Exécute un seul test combiné sur php-cgi.exe (version, extensions, autoload, limites d'envoi, OPcache)
+     * afin de réduire fortement le temps de démarrage du serveur.
+     *
+     * @return bool vrai si OPcache est déjà actif dans php.ini
+     */
+    private function testerPhpCgiCombine(string $phpCgi, array &$bilan): bool
     {
-        $v = Processus::executer([$phpCgi, '-v'], 15);
-        if ($v['code'] !== 0) {
-            $bilan['tests']['php_cgi'] = ['ok' => false];
-            $bilan['erreurs'][] = 'php-cgi.exe ne démarre pas : ' . $this->extrait($v);
-
-            return;
-        }
-
-        $premiere = trim(strtok($v['sortie'], "\n") ?: '');
-        if (!preg_match('/^PHP (\d+\.\d+\.\d+)/', $premiere, $m)) {
-            $bilan['tests']['php_cgi'] = ['ok' => false];
-            $bilan['erreurs'][] = "Sortie inattendue de php-cgi.exe : {$premiere}";
-
-            return;
-        }
-
-        $bilan['tests']['php_cgi'] = ['ok' => true, 'version' => $premiere];
-
-        if (version_compare($m[1], self::PHP_MINIMUM, '<')) {
-            $bilan['erreurs'][] = "PHP {$m[1]} est trop ancien : Laravel 12 demande PHP " . self::PHP_MINIMUM . ' ou plus.';
-        }
-        if (!str_contains($premiere, 'cgi')) {
-            $bilan['avertissements'][] = "Ce programme ne semble pas être un php-cgi : {$premiere}";
-        }
-        if (!str_contains($v['sortie'], 'NTS')) {
-            $bilan['avertissements'][] = 'Ce PHP n\'est pas une version « NTS » (Non Thread Safe) : c\'est la version recommandée pour FastCGI.';
-        }
-
-        // Startup errors forcés à l'écran pour CE test seulement (le php.ini de production les met dans le journal).
-        $m2 = Processus::executer([$phpCgi, '-d', 'display_startup_errors=On', '-d', 'display_errors=stderr', '-m'], 15);
-        if (str_contains($m2['erreur'] . $m2['sortie'], 'Unable to load dynamic library')) {
-            $bilan['tests']['extensions'] = ['ok' => false, 'manquantes' => []];
-            $bilan['erreurs'][] = 'Une extension PHP du bundle ne se charge pas : ' . $this->extrait($m2);
-            return;
-        }
-        $modules = [];
-        foreach (preg_split('/\R/', $m2['sortie']) ?: [] as $ligne) {
-            $ligne = strtolower(trim($ligne));
-            if ($ligne !== '' && $ligne[0] !== '[') {
-                $modules[] = $ligne;
-            }
-        }
-        $manquantes = array_values(array_diff(self::EXTENSIONS_REQUISES, $modules));
-        $bilan['tests']['extensions'] = ['ok' => $manquantes === [], 'manquantes' => $manquantes];
-        if ($manquantes !== []) {
-            $bilan['erreurs'][] = 'Extensions PHP manquantes dans php-cgi : ' . implode(', ', $manquantes) . ' (à ajouter dans installer\php.ini.modele, puis reconstruire le bundle).';
-        }
-
-        // Démarrage réel de Laravel : charge vendor/autoload.php (déclenche le contrôle de plateforme de Composer)
         $autoload = base_path('vendor' . DIRECTORY_SEPARATOR . 'autoload.php');
-        $script   = tempnam(sys_get_temp_dir(), 'cmboot');
-        if ($script === false) {
-            $bilan['avertissements'][] = 'Test de démarrage de Laravel ignoré (fichier temporaire impossible).';
+        $script   = tempnam(sys_get_temp_dir(), 'cmchk');
 
-            return;
+        if ($script === false) {
+            $bilan['erreurs'][] = 'Impossible de créer le script de contrôle PHP temporaire.';
+
+            return false;
         }
+
+        $codePhp = <<<'PHP'
+<?php
+$autoload = __AUTOLOAD__;
+$req = __REQ__;
+$manquantes = [];
+foreach ($req as $ext) {
+    if (!extension_loaded($ext)) {
+        $manquantes[] = $ext;
+    }
+}
+$bootOk = false;
+if (is_file($autoload)) {
+    require $autoload;
+    $bootOk = true;
+}
+echo 'CM_JSON:' . json_encode([
+    'version'    => PHP_VERSION,
+    'sapi'       => PHP_SAPI,
+    'zts'        => (bool) PHP_ZTS,
+    'opcache'    => extension_loaded('Zend OPcache') && (bool) ini_get('opcache.enable'),
+    'manquantes' => $manquantes,
+    'boot'       => $bootOk,
+    'upload'     => ini_get('upload_max_filesize'),
+    'post'       => ini_get('post_max_size'),
+]);
+PHP;
+
+        $contenuScript = str_replace(
+            ['__AUTOLOAD__', '__REQ__'],
+            [var_export($autoload, true), var_export(self::EXTENSIONS_REQUISES, true)],
+            $codePhp
+        );
 
         try {
-            file_put_contents($script, '<?php require ' . var_export($autoload, true) . "; echo 'CM_DEMARRAGE_OK';");
-            $b = Processus::executer([$phpCgi, '-q', $script], 30);
-            $ok = str_contains($b['sortie'], 'CM_DEMARRAGE_OK');
-
-            $bilan['tests']['demarrage_laravel'] = ['ok' => $ok];
-            if (!$ok) {
-                $bilan['erreurs'][] = 'Laravel ne démarre pas avec ce php-cgi : ' . $this->extrait($b);
-            }
+            file_put_contents($script, $contenuScript);
+            $r = Processus::executer([
+                $phpCgi,
+                '-q',
+                '-d', 'display_startup_errors=On',
+                '-d', 'display_errors=stderr',
+                ...$this->optionsPhpBase(),
+                $script,
+            ], 30);
         } finally {
             @unlink($script);
         }
+
+        $tout = $r['erreur'] . "\n" . $r['sortie'];
+        if (str_contains($tout, 'Unable to load dynamic library')) {
+            $bilan['tests']['php_cgi']    = ['ok' => false];
+            $bilan['tests']['extensions'] = ['ok' => false, 'manquantes' => []];
+            $bilan['erreurs'][]           = 'Une extension PHP du bundle ne se charge pas : ' . $this->extrait($r);
+
+            return false;
+        }
+
+        if ($r['code'] !== 0 || !preg_match('/CM_JSON:(\{.+\})/', $r['sortie'], $m)) {
+            $bilan['tests']['php_cgi'] = ['ok' => false];
+            $bilan['erreurs'][]        = 'php-cgi.exe ne démarre pas correctement : ' . $this->extrait($r);
+
+            return false;
+        }
+
+        $info = json_decode($m[1], true) ?: [];
+        $ver  = (string) ($info['version'] ?? '0.0.0');
+
+        $bilan['tests']['php_cgi'] = ['ok' => true, 'version' => "PHP {$ver} ({$info['sapi']})"];
+
+        if (version_compare($ver, self::PHP_MINIMUM, '<')) {
+            $bilan['erreurs'][] = "PHP {$ver} est trop ancien : Laravel 12 demande PHP " . self::PHP_MINIMUM . ' ou plus.';
+        }
+        if (!str_contains((string) ($info['sapi'] ?? ''), 'cgi')) {
+            $bilan['avertissements'][] = "Ce programme ne semble pas être un php-cgi : {$info['sapi']}";
+        }
+        if (!empty($info['zts'])) {
+            $bilan['avertissements'][] = 'Ce PHP n\'est pas une version « NTS » (Non Thread Safe) : c\'est la version recommandée pour FastCGI.';
+        }
+
+        $manquantes = (array) ($info['manquantes'] ?? []);
+        $bilan['tests']['extensions'] = ['ok' => $manquantes === [], 'manquantes' => $manquantes];
+        if ($manquantes !== []) {
+            $bilan['erreurs'][] = 'Extensions PHP manquantes dans php-cgi : ' . implode(', ', $manquantes) . ' (à ajouter dans installer\php.ini.modele).';
+        }
+
+        $bootOk = !empty($info['boot']);
+        $bilan['tests']['demarrage_laravel'] = ['ok' => $bootOk];
+        if (!$bootOk) {
+            $bilan['erreurs'][] = 'Laravel ne démarre pas avec ce php-cgi : vendor/autoload.php introuvable.';
+        }
+
+        $attendu = self::UPLOAD_MAX_FILESIZE . '|' . self::POST_MAX_SIZE;
+        $obtenu  = ($info['upload'] ?? '') . '|' . ($info['post'] ?? '');
+        $limOk   = $obtenu === $attendu;
+        $bilan['tests']['limites_envoi'] = ['ok' => $limOk, 'valeurs' => $obtenu];
+        if (!$limOk) {
+            $bilan['avertissements'][] = "Les limites d'envoi de fichiers ne sont pas appliquées par php-cgi (obtenu « {$obtenu} », attendu « {$attendu} »).";
+        }
+
+        return !empty($info['opcache']);
     }
 
-    private function optionsPhp(): array
+    private function optionsPhpBase(): array
     {
         return [
             '-d', 'upload_max_filesize=' . self::UPLOAD_MAX_FILESIZE,
             '-d', 'post_max_size=' . self::POST_MAX_SIZE,
+            '-d', 'realpath_cache_size=4096K',
+            '-d', 'realpath_cache_ttl=600',
         ];
     }
 
-    private function commandeWorker(string $phpCgi, int $port): array
+    private function commandeWorker(string $phpCgi, int $port, bool $opcacheDejaActif): array
     {
-        return [$phpCgi, ...$this->optionsPhp(), '-b', '127.0.0.1:' . $port];
-    }
+        $options = $this->optionsPhpBase();
 
-    private function verifierLimitesEnvoi(string $phpCgi, array &$bilan): void
-    {
-        $script = tempnam(sys_get_temp_dir(), 'cmlim');
-        if ($script === false) {
-            $bilan['avertissements'][] = 'Test des limites d\'envoi de fichiers ignoré (fichier temporaire impossible).';
-            return;
-        }
-
-        try {
-            file_put_contents($script, '<?php echo ini_get("upload_max_filesize"), "|", ini_get("post_max_size");');
-            $r = Processus::executer([$phpCgi, '-q', ...$this->optionsPhp(), $script], 30);
-
-            $attendu = self::UPLOAD_MAX_FILESIZE . '|' . self::POST_MAX_SIZE;
-            $obtenu  = trim($r['sortie']);
-            $ok      = $obtenu === $attendu;
-
-            $bilan['tests']['limites_envoi'] = ['ok' => $ok, 'valeurs' => $obtenu];
-            if (!$ok) {
-                $bilan['avertissements'][] = "Les limites d'envoi de fichiers ne sont pas appliquées par php-cgi (obtenu « {$obtenu} », attendu « {$attendu} ») : l'envoi de sons de plus de 2 Mo échouera.";
+        if (!$opcacheDejaActif) {
+            $dll = dirname($phpCgi) . DIRECTORY_SEPARATOR . 'ext' . DIRECTORY_SEPARATOR . 'php_opcache.dll';
+            if (is_file($dll)) {
+                $options = array_merge($options, [
+                    '-d', 'zend_extension=opcache',
+                    '-d', 'opcache.enable=1',
+                    '-d', 'opcache.memory_consumption=128',
+                    '-d', 'opcache.interned_strings_buffer=16',
+                    '-d', 'opcache.max_accelerated_files=10000',
+                    '-d', 'opcache.validate_timestamps=1',
+                    '-d', 'opcache.revalidate_freq=2',
+                ]);
             }
-        } finally {
-            @unlink($script);
         }
+
+        return [$phpCgi, ...$options, '-b', '127.0.0.1:' . $port];
     }
 
-    // ------------------------------------------------------------------
-    // État (ports.json)
-    // ------------------------------------------------------------------
-
-    private function construireEtat(EtatMoteur $etat, array $http, array $fastcgi, array $interfaces, string $caddy, string $phpCgi, string $racinePublique, string $contenu): array
+    private function construireEtat(EtatMoteur $etat, array $http, array $fastcgi, array $interfaces, string $caddy, string $phpCgi, string $racinePublique, string $contenu, bool $opcacheDejaActif): array
     {
         $workers = [];
         foreach ($fastcgi as $port) {
-            $workers[] = ['port' => $port, 'commande' => $this->commandeWorker($phpCgi, $port)];
+            $workers[] = ['port' => $port, 'commande' => $this->commandeWorker($phpCgi, $port, $opcacheDejaActif)];
         }
 
         $udp  = ParametresResilience::portDecouverteUdp();
@@ -382,10 +404,6 @@ class ServeurPreparer extends Command
     {
         return 'http://' . $hote . ($port === 80 ? '' : ':' . $port);
     }
-
-    // ------------------------------------------------------------------
-    // Sorties
-    // ------------------------------------------------------------------
 
     private function terminer(array $bilan): int
     {
