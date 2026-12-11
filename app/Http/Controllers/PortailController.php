@@ -263,7 +263,7 @@ class PortailController extends Controller
     /**
      * Teste les identifiants saisis, lit l'empreinte matérielle (S/N, Software ID, Identity),
      * vérifie qu'il n'y a pas de conflit avec un routeur déjà verrouillé, enregistre, verrouille
-     * et assure automatiquement le bypass HotSpot de ce serveur.
+     * et assure automatiquement le bypass HotSpot + la résolution de l'URL HotSpot réelle.
      */
     public function verrouillerRouteur(Request $request): JsonResponse
     {
@@ -332,6 +332,7 @@ class PortailController extends Controller
         try {
             $mt     = MikroTikService::depuisBase(['timeout' => 5.0]);
             $bypass = $mt->assurerBypassServeur();
+            $mt->actualiserUrlLoginHotspot();
         } catch (\Throwable $e) {
             $bypass = [
                 'ok'      => false,
@@ -573,7 +574,9 @@ class PortailController extends Controller
 
                 if ($nouveauVerrou && !$diffuser) {
                     try {
-                        MikroTikService::depuisBase(['timeout' => 5.0])->assurerBypassServeur();
+                        $mtTmp = MikroTikService::depuisBase(['timeout' => 5.0]);
+                        $mtTmp->assurerBypassServeur();
+                        $mtTmp->actualiserUrlLoginHotspot();
                     } catch (\Throwable) {
                     }
                 }
@@ -781,18 +784,34 @@ class PortailController extends Controller
             || strcasecmp($hote, ReseauService::domaineLocal()) === 0;
     }
 
-    public function login(Request $request)
+    /**
+     * Résout l'URL cible du formulaire du portail captif, sans jamais retomber sur GET /portail.
+     */
+    private function resoudreUrlLoginClient(Request $request): string
     {
-        $hote     = $this->reglage('mikrotik_host');
-        $loginUrl = $hote ? "http://{$hote}/login" : url('/portail');
-
         $lien = $request->query('link-login-only');
         if (is_string($lien) && $this->lienLoginAutorise($lien)) {
-            $loginUrl = $lien;
+            return $lien;
         }
 
-        $mac = $this->macValide($request->query('mac'));
-        $dst = url(route('portail.dashboard', array_filter(['mac' => $mac]), false));
+        $hotspotUrl = $this->reglage('mikrotik_hotspot_url');
+        if ($hotspotUrl && $this->lienLoginAutorise($hotspotUrl)) {
+            return $hotspotUrl;
+        }
+
+        $hote = $this->reglage('mikrotik_host');
+        if ($hote && ReseauService::valide($hote)) {
+            return "http://{$hote}/login";
+        }
+
+        return route('portail.login.post');
+    }
+
+    public function login(Request $request)
+    {
+        $loginUrl = $this->resoudreUrlLoginClient($request);
+        $mac      = $this->macValide($request->query('mac'));
+        $dst      = url(route('portail.dashboard', array_filter(['mac' => $mac]), false));
 
         $tarif = null;
         try {
@@ -801,16 +820,44 @@ class PortailController extends Controller
         }
 
         $config = PortailConfig::charger();
+        $erreur = $request->session()->pull('portail_erreur')
+            ?? $this->traduireErreur($request->query('error'));
 
         return response()->view('portail.login', [
             'config'        => $config,
             'logo'          => $config['logo'] ? Storage::url($config['logo']) : null,
             'login_url'     => $loginUrl,
             'dst'           => $dst,
-            'erreur'        => $this->traduireErreur($request->query('error')),
+            'erreur'        => $erreur,
             'tarif_minute'  => $tarif?->montant_par_minute,
             'tarif_minimum' => $tarif?->montant_minimum,
         ])->header('Cache-Control', 'no-store, max-age=0');
+    }
+
+    /**
+     * Garde-fou anti-405 / anti-419 : si un client poste sur /portail (accès direct sans link-login-only
+     * ou routeur non configuré), on redirige proprement en 303 avec un message clair au lieu d'un 405.
+     */
+    public function loginPostFallback(Request $request)
+    {
+        $hote       = $this->reglage('mikrotik_host');
+        $hotspotUrl = $this->reglage('mikrotik_hotspot_url');
+
+        Log::warning('Portail : POST reçu sur /portail intercepté par le garde-fou anti-405.', [
+            'ip'          => $request->ip(),
+            'mikrotik'    => $hote,
+            'hotspot_url' => $hotspotUrl,
+            'referer'     => $request->headers->get('referer'),
+        ]);
+
+        $message = ($hote || $hotspotUrl)
+            ? 'Veuillez ouvrir une nouvelle page web (ou vous reconnecter au Wi-Fi) afin que le routeur transmette votre session au portail.'
+            : 'Le portail Wi-Fi n\'est pas encore relié au routeur. Veuillez contacter la caisse.';
+
+        return redirect()
+            ->route('portail.login')
+            ->with('portail_erreur', $message)
+            ->setStatusCode(303);
     }
 
     public function dashboard(Request $request)

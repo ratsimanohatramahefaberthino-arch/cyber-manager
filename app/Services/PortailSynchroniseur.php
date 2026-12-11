@@ -6,11 +6,11 @@ use App\Models\CyberSetting;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
-use RuntimeException;
 
 /**
- * Réconciliation du routeur : calcule l'état désiré (adresses, port réel, nom de domaine),
- * l'applique au MikroTik et pousse automatiquement tous les vouchers en attente (Règles 2 & 4).
+ * Réconciliation du routeur : calcule l'état désiré STRICTEMENT ciblé sur le sous-réseau
+ * du routeur verrouillé (jamais les autres cartes du PC), l'applique au MikroTik et pousse
+ * automatiquement tous les vouchers en attente (Règles 1, 2, 3 & 4).
  */
 final class PortailSynchroniseur
 {
@@ -21,13 +21,13 @@ final class PortailSynchroniseur
 
     public function __construct(?MikroTikService $mt = null)
     {
-        $this->mt = $mt ?? new MikroTikService();
+        $this->mt = $mt ?? MikroTikService::depuisBase();
     }
 
     public function etatDesire(): array
     {
         $port   = CarnetServeur::portHttp();
-        $forcee = (string) CyberSetting::reseau('portail_ip_serveur');
+        $forcee = trim((string) CyberSetting::reseau('portail_ip_serveur'));
 
         $face = null;
         if ($forcee !== '' && ReseauService::valide($forcee)) {
@@ -39,12 +39,13 @@ final class PortailSynchroniseur
             }
         }
 
-        $ips   = CarnetServeur::adresses($face);
-        $bases = CarnetServeur::urls($port, $face);
+        // Écriture strictement ciblée : uniquement l'IP qui fait face au routeur lié
+        $ips   = ($face !== null && ReseauService::valide($face)) ? [$face] : [];
+        $bases = $ips !== [] ? ['http://' . $ips[0] . ($port === 80 ? '' : ':' . $port)] : [];
 
         return [
             'port'    => $port,
-            'face'    => $face,
+            'face'    => $ips[0] ?? null,
             'ips'     => $ips,
             'bases'   => $bases,
             'domaine' => $this->domaine(),
@@ -58,17 +59,22 @@ final class PortailSynchroniseur
             return $this->resultat('ignore', true, 'Aucun routeur configuré.');
         }
 
+        $verrou = MikroTikService::identiteVerrouillee();
+        if (!$verrou['actif']) {
+            return $this->resultat('ignore', true, 'Routeur non verrouillé : réconciliation en attente de validation.');
+        }
+
         if (!$force && $this->enPauseApresEchec()) {
             return $this->resultat('attente', true, 'Nouvel essai dans quelques instants.');
         }
 
         $e = $this->etatDesire();
 
-        if ($e['bases'] === []) {
-            return $this->noter(false, null, 'Aucune adresse réseau utilisable.');
+        if ($e['bases'] === [] || $e['face'] === null) {
+            return $this->noter(false, null, 'Aucune adresse réseau faisant face au routeur liée n\'est joignable.');
         }
 
-        $hash = sha1(json_encode([$e['bases'], $e['domaine'], $e['face']]));
+        $hash = sha1(json_encode([$e['bases'], $e['domaine'], $e['face'], $verrou['serial'], $verrou['software_id']]));
 
         if (!$force
             && CyberSetting::reseau('portail_etat_hash') === $hash
@@ -79,35 +85,33 @@ final class PortailSynchroniseur
 
         try {
             $this->mt->enSession(function (MikroTikService $mt) use ($e) {
+                $mt->assurerBypassServeur();
                 $mt->synchroniserWalledGarden($e['ips'], (string) $e['port']);
                 $mt->verifierEtAjusterDhcpDns();
-                $mt->configurerDnsLocal($e['domaine'], $e['face'] ?? $e['ips'][0]);
-
-                if (!$mt->installerRedirectionHotspot($e['url'], $e['bases'])) {
-                    throw new RuntimeException('Le fichier de redirection n\'a pas pu être écrit sur le routeur.');
-                }
-
+                $mt->configurerDnsLocal($e['domaine'], $e['face']);
+                $mt->installerRedirectionHotspotOuErreur($e['url'], $e['bases']);
+                $mt->actualiserUrlLoginHotspot();
                 $mt->viderCacheDns();
             });
 
-            // Règle 4 : Dès que le routeur répond, pousser tous les vouchers créés en attente
+            // Règle 4 : Dès que le routeur verrouillé répond, pousser tous les vouchers en attente
             try {
                 app(VoucherService::class)->synchroniserVouchersEnAttente(100);
             } catch (\Throwable $eSync) {
                 Log::warning('Rattrapage vouchers MikroTik : ' . $eSync->getMessage());
             }
-
         } catch (\Throwable $ex) {
             Log::warning('Portail : réconciliation échouée', ['error' => $ex->getMessage()]);
+
             return $this->noter(false, null, $this->messageRouteur($ex));
         }
 
         CyberSetting::setReseau('portail_etat_hash', $hash);
         CyberSetting::setReseau('portail_etat_at', now()->toIso8601String());
 
-        $message = 'Routeur synchronisé : ' . count($e['bases']) . ' adresse(s) déclarée(s). Les vouchers en attente sont synchronisés.';
+        $message = "Routeur synchronisé sur l'adresse ciblée {$e['face']} (port {$e['port']}).";
 
-        return $this->noter(true, $e['face'] ?? $e['ips'][0], $message, 'appliquee');
+        return $this->noter(true, $e['face'], $message, 'appliquee');
     }
 
     private function domaine(): string
@@ -130,6 +134,7 @@ final class PortailSynchroniseur
     {
         try {
             $at = CyberSetting::reseau('portail_etat_at');
+
             return $at && Carbon::parse($at)->diffInSeconds(now(), true) < self::VALIDITE_SECONDES;
         } catch (\Throwable) {
             return false;
@@ -143,6 +148,7 @@ final class PortailSynchroniseur
                 return false;
             }
             $at = CyberSetting::reseau('portail_sync_at');
+
             return $at && Carbon::parse($at)->diffInSeconds(now(), true) < self::PAUSE_APRES_ECHEC_SECONDES;
         } catch (\Throwable) {
             return false;
@@ -181,6 +187,8 @@ final class PortailSynchroniseur
         $brut = $e->getMessage();
 
         return match (true) {
+            (bool) preg_match('/verrou d\'identit|non verrouill/i', $brut)
+                => mb_substr($brut, 0, 220),
             (bool) preg_match('/impossible|timeout|ferm|refused/i', $brut)
                 => 'Le routeur ne répond pas sur son port API 8728. Vérifiez l\'adresse configurée dans l\'onglet Réseau.',
             (bool) preg_match('/cannot log in|invalid user|login/i', $brut)

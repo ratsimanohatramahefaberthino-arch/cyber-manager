@@ -136,6 +136,7 @@ class MikroTikService
             'mikrotik_identity',
             'mikrotik_model',
             'mikrotik_verrouille_at',
+            'mikrotik_hotspot_url',
         ] as $cle) {
             CyberSetting::setReseau($cle, null);
         }
@@ -729,6 +730,127 @@ class MikroTikService
         });
     }
 
+    /**
+     * Résout les vrais dossiers « html-directory » utilisés par les serveurs HotSpot actifs
+     * (en suivant le « profile » réel du serveur HotSpot, ex. « izara », et non le 1er profil venu).
+     *
+     * @return string[]
+     */
+    public function resoudreDossiersHtmlHotspot(): array
+    {
+        $serveurs = $this->query('/ip/hotspot/print');
+        $actifs   = array_values(array_filter(
+            $serveurs,
+            fn (array $s) => ($s['disabled'] ?? 'false') !== 'true'
+        ));
+        $cibles   = $actifs !== [] ? $actifs : $serveurs;
+
+        $nomsProfils = [];
+        foreach ($cibles as $hs) {
+            if (!empty($hs['profile'])) {
+                $nomsProfils[] = (string) $hs['profile'];
+            }
+        }
+        $nomsProfils = array_values(array_unique($nomsProfils));
+
+        $profils     = $this->query('/ip/hotspot/profile/print');
+        $profilsById = [];
+        foreach ($profils as $p) {
+            if (!empty($p['name'])) {
+                $profilsById[(string) $p['name']] = $p;
+            }
+        }
+
+        $dossiers = [];
+        foreach ($nomsProfils as $nom) {
+            $dir = trim((string) ($profilsById[$nom]['html-directory'] ?? ''), '/');
+            if ($dir !== '') {
+                $dossiers[] = $dir;
+            }
+        }
+
+        if ($dossiers === [] && isset($profilsById['default']['html-directory'])) {
+            $dir = trim((string) $profilsById['default']['html-directory'], '/');
+            if ($dir !== '') {
+                $dossiers[] = $dir;
+            }
+        }
+
+        if ($dossiers === []) {
+            foreach ($profils as $p) {
+                $dir = trim((string) ($p['html-directory'] ?? ''), '/');
+                if ($dir !== '') {
+                    $dossiers[] = $dir;
+                    break;
+                }
+            }
+        }
+
+        return array_values(array_unique($dossiers !== [] ? $dossiers : ['flash/hotspot']));
+    }
+
+    /**
+     * Résout l'URL de soumission réelle du portail HotSpot (dns-name du profil actif ou IP de l'interface HotSpot)
+     * et la mémorise en base pour que /portail ne retombe jamais sur une URL erronée.
+     */
+    public function actualiserUrlLoginHotspot(): ?string
+    {
+        try {
+            return $this->enSession(function () {
+                $serveurs = $this->query('/ip/hotspot/print');
+                $actifs   = array_values(array_filter(
+                    $serveurs,
+                    fn (array $s) => ($s['disabled'] ?? 'false') !== 'true'
+                ));
+                $hs = $actifs[0] ?? $serveurs[0] ?? null;
+
+                $hote = null;
+                if ($hs !== null) {
+                    $nomProfil = (string) ($hs['profile'] ?? '');
+                    if ($nomProfil !== '') {
+                        foreach ($this->queryFiltered('/ip/hotspot/profile/print', ['name' => $nomProfil]) as $p) {
+                            $dnsName = trim((string) ($p['dns-name'] ?? ''));
+                            if ($dnsName !== '') {
+                                $hote = $dnsName;
+                                break;
+                            }
+                            $hsAddress = trim((string) ($p['hotspot-address'] ?? ''));
+                            if ($hsAddress !== '' && $hsAddress !== '0.0.0.0') {
+                                $hote = $hsAddress;
+                                break;
+                            }
+                        }
+                    }
+
+                    if ($hote === null && !empty($hs['interface'])) {
+                        $iface = (string) $hs['interface'];
+                        foreach ($this->query('/ip/address/print') as $adr) {
+                            if (($adr['disabled'] ?? 'false') === 'true') continue;
+                            if (($adr['interface'] ?? '') !== $iface) continue;
+                            $ip = explode('/', (string) ($adr['address'] ?? ''))[0] ?? '';
+                            if (ReseauService::valide($ip)) {
+                                $hote = $ip;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                $hote ??= ($this->config['host'] ?: null);
+                if (!$hote) {
+                    return null;
+                }
+
+                $url = "http://{$hote}/login";
+                CyberSetting::setReseau('mikrotik_hotspot_url', $url);
+
+                return $url;
+            });
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     private function memeReseau(string $ipLocale, string $ipDistante, ?string $masque): bool
     {
         return ReseauService::memeReseau($ipLocale, $ipDistante, $masque);
@@ -802,7 +924,7 @@ class MikroTikService
             $executer('Nettoyage des anciennes règles', false, function () {
                 $this->nettoyerReglesObsoletesPortail();
 
-                return 'Anciennes règles retirées.';
+                return 'Anciennes règles Cyber Manager nettoyées (règles manuelles conservées).';
             });
 
             $adresseOk = $executer('Adresse de ce PC', true, function () use ($ipServeur, $ipValide) {
@@ -820,7 +942,7 @@ class MikroTikService
             $executer('Accès au portail (walled garden)', true, function () use ($ipServeur, $port) {
                 $this->configurerWalledGarden((string) $ipServeur, (string) $port);
 
-                return "Serveur autorisé avant connexion (port {$port}).";
+                return "Serveur {$ipServeur} autorisé avant connexion (port {$port}).";
             });
 
             if ($domaine !== '') {
@@ -834,10 +956,13 @@ class MikroTikService
             $executer('DNS du DHCP', false, fn () => $this->verifierEtAjusterDhcpDns());
 
             $executer('Redirection HotSpot', true, function () use ($ipServeur, $port) {
+                $base    = 'http://' . $ipServeur . ($port !== 80 ? ':' . $port : '');
                 $suffixe = ($port !== 80 ? ':' . $port : '') . '/portail';
 
-                return $this->installerRedirectionHotspotOuErreur("http://{$ipServeur}{$suffixe}");
+                return $this->installerRedirectionHotspotOuErreur("http://{$ipServeur}{$suffixe}", [$base]);
             });
+
+            $this->actualiserUrlLoginHotspot();
 
             $executer('Cache DNS', false, function () {
                 $this->query('/ip/dns/cache/flush');
@@ -888,21 +1013,28 @@ class MikroTikService
         ];
     }
 
+    /**
+     * Nettoie uniquement les entrées créées automatiquement par Cyber Manager ou en link-local 169.254.x.
+     * Ne supprime jamais de règles manuelles du gérant.
+     */
     public function nettoyerReglesObsoletesPortail(): void
     {
         $this->exigerVerrouIdentite();
 
         foreach ($this->query('/ip/dns/static/print') as $dns) {
-            $comment = $dns['comment'] ?? '';
-            $address = $dns['address'] ?? '';
-            if (str_contains($comment, 'Portail Captif') || str_contains($comment, 'Cyber Manager') || str_starts_with($address, '169.254.')) {
-                if (isset($dns['.id'])) $this->queryWithId('/ip/dns/static/remove', $dns['.id']);
+            $comment = (string) ($dns['comment'] ?? '');
+            $address = (string) ($dns['address'] ?? '');
+            $estAuto = $comment === 'Portail Captif (Auto)'
+                || str_starts_with($comment, 'Cyber Manager')
+                || str_starts_with($address, '169.254.');
+            if ($estAuto && isset($dns['.id'])) {
+                $this->queryWithId('/ip/dns/static/remove', $dns['.id']);
             }
         }
 
         foreach ($this->query('/ip/hotspot/walled-garden/ip/print') as $wg) {
-            $comment    = $wg['comment'] ?? '';
-            $dstAddress = $wg['dst-address'] ?? '';
+            $comment    = (string) ($wg['comment'] ?? '');
+            $dstAddress = (string) ($wg['dst-address'] ?? '');
             if (str_starts_with($dstAddress, '169.254.') || str_contains($comment, 'Portail Captif Laravel (Auto)')) {
                 if (isset($wg['.id'])) $this->queryWithId('/ip/hotspot/walled-garden/ip/remove', $wg['.id']);
             }
@@ -915,10 +1047,11 @@ class MikroTikService
         $this->nettoyerReglesObsoletesPortail();
     }
 
+    /** N'autorise QUE l'IP serveur faisant face au routeur (jamais toutes les cartes du PC). */
     public function configurerWalledGarden(string $ip, string $port = '80'): void
     {
         $this->exigerVerrouIdentite();
-        $ips = array_values(array_unique(array_merge([$ip], ReseauService::toutes())));
+        $ips = ReseauService::valide($ip) ? [$ip] : [];
         $this->synchroniserWalledGarden($ips, $port);
     }
 
@@ -929,7 +1062,10 @@ class MikroTikService
 
         $presentes = [];
         foreach ($this->query('/ip/hotspot/walled-garden/ip/print') as $wg) {
-            if (($wg['comment'] ?? '') !== self::COMMENTAIRE_WG) continue;
+            $comment = (string) ($wg['comment'] ?? '');
+            if ($comment !== self::COMMENTAIRE_WG && !str_starts_with($comment, self::COMMENTAIRE_WG . ' [')) {
+                continue;
+            }
 
             $dst   = (string) ($wg['dst-address'] ?? '');
             $cle   = $dst . ':' . ($wg['dst-port'] ?? '');
@@ -985,12 +1121,12 @@ class MikroTikService
 
             $port  = (int) ($p['port'] ?? 80);
             $bases = [($p['scheme'] ?? 'http') . '://' . $hote . ($port !== 80 ? ':' . $port : '')];
-            foreach (ReseauService::urlsServeur($port) as $u) {
-                if (!in_array($u, $bases, true)) $bases[] = $u;
-            }
         }
 
-        $bases = array_values(array_unique($bases));
+        $bases = array_values(array_unique(array_filter(array_map('strval', $bases))));
+        if ($bases === []) {
+            throw new RuntimeException('Aucune URL cible valide pour login.html.');
+        }
 
         $contenu = $this->construirePageConnexion($bases, $chemin);
         while (strlen($contenu) > self::TAILLE_MAX_REDIRECTION && count($bases) > 1) {
@@ -1001,27 +1137,25 @@ class MikroTikService
             throw new RuntimeException('Page de redirection trop volumineuse pour le routeur.');
         }
 
-        $htmlDir = 'flash/hotspot';
-        foreach ($this->query('/ip/hotspot/profile/print') as $profil) {
-            if (!empty($profil['html-directory'])) {
-                $htmlDir = $profil['html-directory'];
-                break;
+        $dossiers     = $this->resoudreDossiersHtmlHotspot();
+        $cheminsEcrits = [];
+
+        foreach ($dossiers as $htmlDir) {
+            $cheminFichier = trim($htmlDir, '/') . '/login.html';
+            $fichiers      = $this->queryFiltered('/file/print', ['name' => $cheminFichier]);
+
+            if (!empty($fichiers) && isset($fichiers[0]['.id'])) {
+                if (($fichiers[0]['contents'] ?? null) !== $contenu) {
+                    $this->queryWithId('/file/set', $fichiers[0]['.id'], ['contents' => $contenu]);
+                }
+            } else {
+                $this->query('/file/add', ['name' => $cheminFichier, 'contents' => $contenu]);
             }
+
+            $cheminsEcrits[] = $cheminFichier;
         }
 
-        $cheminFichier = trim($htmlDir, '/') . '/login.html';
-        $fichiers      = $this->queryFiltered('/file/print', ['name' => $cheminFichier]);
-
-        if (!empty($fichiers) && isset($fichiers[0]['.id'])) {
-            if (isset($fichiers[0]['contents']) && $fichiers[0]['contents'] === $contenu) {
-                return "{$cheminFichier} déjà à jour.";
-            }
-            $this->queryWithId('/file/set', $fichiers[0]['.id'], ['contents' => $contenu]);
-        } else {
-            $this->query('/file/add', ['name' => $cheminFichier, 'contents' => $contenu]);
-        }
-
-        return "{$cheminFichier} écrit (" . count($bases) . ' adresse(s) du serveur).';
+        return implode(', ', $cheminsEcrits) . ' ciblé(s) (' . implode(', ', $bases) . ').';
     }
 
     private function construirePageConnexion(array $bases, string $chemin): string
@@ -1217,8 +1351,11 @@ HTML;
 
         if (!empty($existantes)) {
             $id = $existantes[0]['.id'];
-            if (($existantes[0]['address'] ?? '') !== $ip) {
-                $this->queryWithId('/ip/dns/static/set', $id, ['address' => $ip]);
+            if (($existantes[0]['address'] ?? '') !== $ip || ($existantes[0]['comment'] ?? '') !== 'Portail Captif (Auto)') {
+                $this->queryWithId('/ip/dns/static/set', $id, [
+                    'address' => $ip,
+                    'comment' => 'Portail Captif (Auto)',
+                ]);
             }
         } else {
             $this->query('/ip/dns/static/add', [

@@ -242,6 +242,9 @@ Route::middleware(['auth', 'verified.email'])->group(function () use ($admin) {
 |--------------------------------------------------------------------------
 */
 Route::get('/portail', [PortailController::class, 'login'])->name('portail.login');
+Route::post('/portail', [PortailController::class, 'loginPostFallback'])
+    ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class])
+    ->name('portail.login.post');
 Route::get('/portail/dashboard', [PortailController::class, 'dashboard'])->name('portail.dashboard');
 Route::get('/api/portail/stats', [PortailController::class, 'apiStats'])->name('portail.api');
 Route::get('/api/sante', [\App\Http\Controllers\SanteController::class, 'show'])
